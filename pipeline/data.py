@@ -6,7 +6,7 @@ from pipeline.io import num
 
 MIN_COHORT = 30
 
-# Verified against the GR2023 and GR2023_PELL_SSL data dictionaries (Task 2 report).
+# Verified against the GR2023 and GR2023_PELL_SSL data dictionaries.
 # GRTYPE 8 = bachelor's subcohort adjusted cohort; GRTYPE 12 = bachelor's completers within
 # 150% of normal time (13 is "in 4 years or less" and would understate 6-year rates).
 GR_CODES = {
@@ -90,43 +90,58 @@ def apply_universe(df: pd.DataFrame) -> pd.DataFrame:
     return df.loc[keep].drop(columns=_HELPERS).reset_index(drop=True)
 
 
-def _sum_by_unit(frames: dict[int, pd.DataFrame], years: list[int], type_col: str, type_val: int,
-                 cols: dict[str, str]) -> pd.DataFrame:
-    """Sum the named count columns by unitid over `years`, for rows of one cohort type."""
-    parts = []
-    for y in years:
-        df = frames.get(y)
-        if df is None:
-            continue
-        sub = df[num(df[type_col]) == type_val]
-        part = pd.DataFrame({"unitid": num(sub["UNITID"])})
-        for dst, src in cols.items():
-            part[dst] = num(sub[src])
-        parts.append(part)
+def _year_counts(df: pd.DataFrame, type_col: str, cohort_type: int, done_type, n_col: str,
+                 done_col: str) -> pd.DataFrame:
+    """One year's (unitid, n, done). Only schools with a cohort row appear; a missing completer
+    row or value counts as 0 completers."""
+    t = num(df[type_col])
+    coh = pd.DataFrame({"unitid": num(df.loc[t == cohort_type, "UNITID"]),
+                        "n": num(df.loc[t == cohort_type, n_col])}).dropna(subset=["unitid", "n"])
+    if done_type is None:  # completers sit in the same row as the cohort (Pell file)
+        coh["done"] = num(df.loc[coh.index, done_col]).fillna(0)
+        return coh
+    dn = pd.DataFrame({"unitid": num(df.loc[t == done_type, "UNITID"]),
+                       "done": num(df.loc[t == done_type, done_col])}).dropna(subset=["unitid"])
+    dn = dn.groupby("unitid", as_index=False)["done"].sum()
+    coh = coh.groupby("unitid", as_index=False)["n"].sum().merge(dn, on="unitid", how="left")
+    coh["done"] = coh["done"].fillna(0)
+    return coh
+
+
+def _pool(frames: dict[int, pd.DataFrame], years: list[int], **kw) -> pd.DataFrame:
+    parts = [_year_counts(frames[y], **kw) for y in years if y in frames]
     if not parts:
-        return pd.DataFrame(columns=["unitid", *cols])
-    allp = pd.concat(parts).dropna(subset=["unitid"])
-    allp["unitid"] = allp["unitid"].astype(int)
-    return allp.groupby("unitid", as_index=False).sum(min_count=1)
+        return pd.DataFrame(columns=["unitid", "n", "done"])
+    out = pd.concat(parts).groupby("unitid", as_index=False)[["n", "done"]].sum()
+    out["unitid"] = out["unitid"].astype(int)
+    return out
 
 
 def pool_grad(gr: dict[int, pd.DataFrame], gr_pell: dict[int, pd.DataFrame],
               years: int = 3) -> tuple[pd.DataFrame, str]:
     """Pool 6-year bachelor's outcomes over the most recent `years` GR years (rates 0-100).
 
-    Pooled rate = sum(completers) / sum(cohort) * 100. pell_rate is NaN where pell_n < MIN_COHORT.
+    Pooled rate = sum(completers) / sum(cohort) * 100. A school is pooled only over the years in
+    which it has a cohort row; a missing completer row in such a year counts as 0 completers.
+    Pell uses the same years as the GR selection; a year absent from `gr_pell` contributes nothing.
+    pell_rate is NaN where pell_n < MIN_COHORT (or the school has no Pell row).
     """
+    if years < 1:
+        raise ValueError("years must be at least 1")
+    if not gr:
+        raise ValueError("gr is empty: no graduation-rate years to pool")
     c = GR_CODES
     use = sorted(gr)[-years:]
     label = f"{use[0]}\u2013{use[-1]}"
-    coh = _sum_by_unit(gr, use, c["gr_type_col"], c["gr_cohort"], {"grad_n": c["gr_count_col"]})
-    done = _sum_by_unit(gr, use, c["gr_type_col"], c["gr_done"], {"done": c["gr_count_col"]})
-    out = coh.merge(done, on="unitid", how="left")
-    out["grad_rate"] = out["done"] / out["grad_n"].where(out["grad_n"] > 0) * 100
+    g = _pool(gr, use, type_col=c["gr_type_col"], cohort_type=c["gr_cohort"], done_type=c["gr_done"],
+              n_col=c["gr_count_col"], done_col=c["gr_count_col"])
+    out = g.rename(columns={"n": "grad_n", "done": "grad_done"})
+    out["grad_rate"] = out["grad_done"] / out["grad_n"].where(out["grad_n"] > 0) * 100
 
-    pell = _sum_by_unit(gr_pell, [y for y in use if y in gr_pell], c["pell_type_col"], c["pell_bach"],
-                        {"pell_n": c["pell_cohort_col"], "pell_done": c["pell_done_col"]})
-    out = out.merge(pell, on="unitid", how="left")
+    p = _pool(gr_pell, use, type_col=c["pell_type_col"], cohort_type=c["pell_bach"], done_type=None,
+              n_col=c["pell_cohort_col"], done_col=c["pell_done_col"])
+    p = p.rename(columns={"n": "pell_n", "done": "pell_done"})
+    out = out.merge(p, on="unitid", how="left")
     rate = out["pell_done"] / out["pell_n"].where(out["pell_n"] > 0) * 100
     out["pell_rate"] = rate.where(out["pell_n"] >= MIN_COHORT)
     return out[["unitid", "grad_n", "grad_rate", "pell_n", "pell_rate"]], label

@@ -106,4 +106,43 @@ def test_pell_rate_pooled_when_cohort_large_enough():
 
 def test_school_without_pell_row_keeps_overall_and_nan_pell():
     out, _ = pool_grad({2024: gr_frame(1, 200, 100)}, {}, years=1)
-    assert out.grad_rate.item() == 50.0 and out.pell_rate.isna().item()
+    assert out.grad_rate.item() == pytest.approx(50.0) and out.pell_rate.isna().item()
+
+
+def test_school_in_only_two_of_three_years_pools_those_two():
+    gr = {2022: gr_frame(1, 100, 50), 2023: pd.concat([gr_frame(1, 100, 50), gr_frame(2, 200, 100)]),
+          2024: pd.concat([gr_frame(1, 100, 50), gr_frame(2, 200, 160)])}
+    out, _ = pool_grad(gr, {}, years=3)
+    r = out.set_index("unitid")
+    assert r.loc[2, "grad_n"] == 400 and r.loc[2, "grad_rate"] == pytest.approx(65.0)
+    assert r.loc[1, "grad_n"] == 300
+
+
+def test_missing_completer_row_counts_as_zero():
+    no_done = gr_frame(1, 100, 0)
+    no_done = no_done[no_done[GR_CODES["gr_type_col"]] != GR_CODES["gr_done"]]
+    out, _ = pool_grad({2023: gr_frame(1, 100, 50), 2024: no_done}, {}, years=2)
+    assert out.grad_n.item() == 200 and out.grad_rate.item() == pytest.approx(25.0)
+    out, _ = pool_grad({2024: no_done}, {}, years=1)
+    assert out.grad_rate.item() == pytest.approx(0.0)
+
+
+def test_pell_pooled_over_three_years():
+    gr = {y: gr_frame(1, 100, 50) for y in (2022, 2023, 2024)}
+    pell = {2022: pell_frame(1, 40, 10), 2023: pell_frame(1, 60, 30), 2024: pell_frame(1, 100, 50)}
+    out, _ = pool_grad(gr, pell, years=3)
+    assert out.pell_n.item() == 200 and out.pell_rate.item() == pytest.approx(45.0)
+
+
+def test_pell_years_follow_gr_selection_and_missing_years_add_nothing():
+    gr = {y: gr_frame(1, 100, 50) for y in (2021, 2022, 2023, 2024)}
+    pell = {2021: pell_frame(1, 500, 0), 2023: pell_frame(1, 40, 20), 2024: pell_frame(1, 60, 30)}
+    out, _ = pool_grad(gr, pell, years=3)  # uses 2022-2024; 2021 ignored, 2022 absent
+    assert out.pell_n.item() == 100 and out.pell_rate.item() == pytest.approx(50.0)
+
+
+def test_bad_arguments_raise():
+    with pytest.raises(ValueError):
+        pool_grad({}, {})
+    with pytest.raises(ValueError):
+        pool_grad({2024: gr_frame(1, 100, 50)}, {}, years=0)
