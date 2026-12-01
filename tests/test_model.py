@@ -1,6 +1,9 @@
 import numpy as np
+import pandas as pd
+import pytest
 
-from pipeline.model import VERSIONS, impute_sat, model_frame
+from pipeline.model import (VERSIONS, cv_predict, fair_gap, gap_se, impute_sat, label,
+                            model_frame, predict_all)
 
 
 def test_impute_fills_missing_and_flags(universe_df):
@@ -74,3 +77,41 @@ def test_impute_clips_and_requires_enough_rows(universe_df):
     df.loc[:5, "in_universe"] = True
     with pytest.raises(ValueError):
         impute_sat(df)
+
+
+def test_cv_prediction_excludes_own_row(universe_df):
+    df = impute_sat(universe_df); mf = model_frame(df, "students", "overall")
+    base = cv_predict(mf, VERSIONS["students"]).set_index("unitid").expected
+    mf2 = mf.copy(); mf2.loc[mf2.index[0], "y"] += 40
+    moved = cv_predict(mf2, VERSIONS["students"]).set_index("unitid").expected
+    assert moved.iloc[0] == pytest.approx(base.iloc[0])   # own outcome doesn't move own prediction
+
+
+def test_cv_recovers_signal(universe_df):
+    preds, _, stats = predict_all(impute_sat(universe_df))
+    s = stats.query("version=='students' and outcome=='overall'").iloc[0]
+    assert s.cv_r2 > 0.5 and s.cv_r2 <= s.r2
+
+
+def test_label_requires_both_z_and_three_points():
+    gap = pd.Series([2.5, 2.5, 6.0, -6.0, 6.0]); se = pd.Series([0.5, 0.5, 2.0, 2.0, 4.0])
+    assert label(gap, se).tolist() == ["about as expected", "about as expected",
+                                       "clearly above", "clearly below", "about as expected"]
+
+
+def test_zero_rate_se_still_finite():
+    se = gap_se(pd.Series([0.0, 100.0]), pd.Series([40, 40]), pd.Series([1.5, 1.5]))
+    assert np.isfinite(se).all() and (se == 1.5).all()
+
+
+def test_common_set_and_fair_gap(universe_df):
+    df = impute_sat(universe_df); df.loc[3, "endow_per_fte"] = np.nan
+    preds, _, _ = predict_all(df)
+    uid = df.loc[3, "unitid"]
+    assert not preds.query("unitid==@uid").in_common_set.any()
+    fg = fair_gap(df, preds)
+    assert set(fg.basis) == {"raw", "students", "resources", "race"}
+    assert set(fg.weighting) == {"students", "schools"}
+    raw = fg.query("basis=='raw' and outcome=='overall' and weighting=='schools'").gap.item()
+    common = preds.query("version=='students' and outcome=='overall' and in_common_set").merge(df[["unitid","hbcu"]])
+    assert raw == pytest.approx(common[common.hbcu].actual.mean() - common[~common.hbcu].actual.mean())
