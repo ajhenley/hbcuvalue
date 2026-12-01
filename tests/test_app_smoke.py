@@ -87,7 +87,9 @@ def test_methods_tab_content():
     at = run()
     text = _tab_text(at, 3)
     assert "plus HBCU status" in text and "GBA6RTT" in text and "never given a firm label" in text
-    assert "causes an outcome" in text
+    assert any("causes an outcome" in i.value for i in at.tabs[3].info)  # caveat sits outside the expanders
+    assert "Intercept" in " ".join(str(v) for v in at.tabs[3].dataframe[0].value["Term"])
+    assert len(at.tabs[3].expander) >= 8
 
 
 def test_duplicate_name_hbcu_reachable_by_display_name():
@@ -119,3 +121,63 @@ def test_fair_tab_shows_sat_sensitivity():
     at = run()
     caps = " ".join(c.value for c in at.tabs[1].caption)
     assert "older SAT fill-in (without HBCU status)" in caps and "−5.5" in caps
+
+
+def test_tab_one_renamed():
+    at = run()
+    assert at.tabs[0].label == "Expected vs. actual"
+    assert "Expected vs. actual graduation rates" in _tab_text(at, 0)
+
+
+def test_fair_tab_headlines_ci_and_label_caption():
+    at = run()
+    text = _tab_text(at, 1)
+    assert "95% range" in text and "not clearly different from zero" in text
+    assert "Adding students' race and ethnicity to the model" in text
+    caps = " ".join(c.value for c in at.tabs[1].caption)
+    p = pd.read_csv(PROC / "predictions.csv")
+    h = p[(p.version == "students") & (p.outcome == "overall") & p.unitid.isin(
+        pd.read_csv(PROC / "institutions.csv").query("hbcu").unitid)]
+    vc = h.label_version.value_counts()
+    nums = " / ".join(str(int(vc.get(k, 0))) for k in ("clearly above", "about as expected", "clearly below"))
+    assert "holds in every model version" in caps and nums in caps
+    assert [m.label for m in at.tabs[1].metric] == ["Clearly above", "About as expected", "Clearly below"]
+
+
+def test_scorecard_new_sections():
+    at = run()
+    text = _tab_text(at, 2)
+    assert "What moves the expected rate" in text and "Borrower status two years into repayment" in text
+    assert "Borrowers making repayment progress" not in text
+    caps = " ".join(c.value for c in at.tabs[2].caption)
+    assert "Points added to or subtracted" in caps and "never as 0" in caps
+    assert "Students version" not in caps
+    assert at.tabs[2].expander[0].markdown and "Label in this version alone" in " ".join(
+        m.value for m in at.tabs[2].expander[0].markdown)
+
+
+def test_scorecard_non_students_version_notes_contributions():
+    at = run()
+    at.radio[0].set_value("resources").run()
+    assert not at.exception, at.exception
+    assert "This breakdown is for the Students version" in " ".join(c.value for c in at.tabs[2].caption)
+
+
+def test_scorecard_suppressed_repayment_and_pell_run():
+    inst = pd.read_csv(PROC / "institutions.csv")
+    h = inst[inst.hbcu & inst.in_universe]
+    rcols = [c for c in inst.columns if c.startswith("repay_")]
+    name = h[h[rcols].isna().any(axis=1)].iloc[0]["name"]
+    at = run(name)
+    at.session_state["outcome"] = "pell"
+    at.run()
+    assert not at.exception, at.exception
+
+
+def test_scorecard_without_contributions_shows_nothing():
+    inst = pd.read_csv(PROC / "institutions.csv")
+    c = pd.read_csv(PROC / "contributions.csv")
+    miss = inst[inst.hbcu & inst.in_universe & ~inst.unitid.isin(c.unitid)]
+    name = (miss if len(miss) else inst[inst.hbcu & ~inst.in_universe]).iloc[0]["name"]
+    at = run(name)
+    assert "What moves the expected rate" not in _tab_text(at, 2)

@@ -250,3 +250,81 @@ def test_meta_none_guards():
     assert "79 points below" in sat_shortfall_clause(-78.8)
     assert repayment_sentence(None, 0.0) == ""
     assert "Coverage: 93%" in repayment_sentence("Share repaying.", 0.928)
+
+
+# --- critique pass ---
+from app_helpers import (NOT_REPORTED, TERM_LABELS, fmt_p, race_sentence, repayment_group_medians,
+                         repayment_stack, term_label, top_contributions)
+
+STATUSES = [{"key": "repay_makeprog", "label": "Making progress"},
+            {"key": "repay_paidinfull", "label": "Paid in full"},
+            {"key": "repay_noprog", "label": "Not making progress"}]
+
+
+def test_fair_sentence_with_ci_shortfall():
+    s = fair_sentence(-27.3, -3.92, "overall", ci=(-5.91, -1.99))
+    assert s.endswith("the gap narrows to 3.9 points (95% range 2.0 to 5.9).")
+
+
+def test_fair_sentence_with_ci_above_and_nan_ci():
+    s = fair_sentence(-18.0, 1.5, "overall", ci=(-0.03, 3.0))
+    assert "1.5 points above expected (95% range 0.0 to 3.0) relative to other schools." in s
+    assert fair_sentence(-18.0, -2.0, "overall", ci=(float("nan"), float("nan"))) == fair_sentence(-18.0, -2.0, "overall")
+
+
+def test_race_sentence_includes_zero():
+    s = race_sentence(2.16, -0.03, 4.19)
+    assert s == ("Adding students' race and ethnicity to the model, HBCUs graduate at a rate 2.2 points above "
+                 "expected (95% range 0.0 to 4.2), a difference that is not clearly different from zero.")
+
+
+def test_race_sentence_excludes_zero_and_pell_and_negative():
+    s = race_sentence(3.0, 1.0, 5.0)
+    assert "not clearly" not in s and s.endswith("(95% range 1.0 to 5.0).")
+    p = race_sentence(-2.0, -4.0, 0.5, "pell")
+    assert "HBCUs' Pell graduation rate is 2 points below expected (95% range −4.0 to 0.5)" in p
+    assert "not clearly different from zero" in p
+    assert "cause" not in s and "because" not in s
+
+
+def test_term_labels_and_p_format():
+    assert TERM_LABELS["pell_share"] == "Pell share" and TERM_LABELS["const"] == "Intercept"
+    assert term_label("sat_imputed") == "SAT estimated (flag)"
+    assert term_label("log_ugds") == "Undergraduate enrollment (log)"
+    assert term_label("race_black") != "race_black" and term_label("mystery") == "mystery"
+    assert fmt_p(0.0) == "<0.001" and fmt_p(0.00049) == "<0.001"
+    assert fmt_p(0.0234) == "0.023" and fmt_p(float("nan")) == "—"
+
+
+def test_repayment_stack_nan_is_not_reported():
+    segs = repayment_stack({"repay_makeprog": 60.0, "repay_paidinfull": float("nan"), "repay_noprog": 10.0},
+                           STATUSES)
+    assert segs[0] == ("Making progress", 60.0) and segs[1] == ("Not making progress", 10.0)
+    assert segs[-1][0] == NOT_REPORTED and abs(segs[-1][1] - 30.0) < 1e-9
+    assert all(k != "Paid in full" for k, _ in segs)  # suppressed is never drawn as 0
+    assert abs(sum(v for _, v in segs) - 100) < 1e-9
+
+
+def test_repayment_stack_all_missing_and_overshoot():
+    segs = repayment_stack({}, STATUSES)
+    assert segs == [(NOT_REPORTED, 100.0)]
+    segs = repayment_stack({"repay_makeprog": 80.0, "repay_paidinfull": 40.0}, STATUSES)
+    assert abs(sum(v for _, v in segs) - 100) < 1e-9 and segs[-1][1] == 0.0
+
+
+def test_repayment_group_medians_skip_suppressed():
+    df = pd.DataFrame({"repay_makeprog": [50.0, 70.0, np.nan], "repay_paidinfull": [np.nan] * 3,
+                       "repay_noprog": [10.0, np.nan, np.nan]})
+    m = repayment_group_medians(df, STATUSES)
+    assert m["repay_makeprog"] == 60.0 and m["repay_noprog"] == 10.0 and np.isnan(m["repay_paidinfull"])
+
+
+def test_top_contributions_largest_by_magnitude():
+    c = pd.DataFrame({"unitid": [1] * 8 + [2], "outcome": ["overall"] * 9,
+                      "term": ["pell_share", "private", "adm_rate", "sat", "sat_imputed", "log_ugds",
+                               "age25_share", "parttime_share", "pell_share"],
+                      "contribution": [-5.0, 3.6, 2.2, 0.06, -0.05, 0.5, 1.6, -1.7, 9.0]})
+    t = top_contributions(c, 1, "overall")
+    assert list(t["term"]) == ["pell_share", "private", "adm_rate", "parttime_share", "age25_share", "log_ugds"]
+    assert t["label"].iloc[0] == "Pell share"
+    assert top_contributions(c, 3, "overall").empty and top_contributions(c, 1, "pell").empty

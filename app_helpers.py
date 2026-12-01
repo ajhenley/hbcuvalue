@@ -48,20 +48,115 @@ def _pts(x):
     return f"{text} point" if v == 1 else f"{text} points"
 
 
-def fair_sentence(raw_gap, adj_gap, outcome, version="students"):
+def _num(x):
+    """Signed one-decimal number with a true minus; a rounded zero carries no sign."""
+    v = round(float(x), 1)
+    return f"{abs(v):.1f}" if v == 0 else f"{'−' if v < 0 else ''}{abs(v):.1f}"
+
+
+def _range(lo, hi):
+    return f"95% range {_num(lo)} to {_num(hi)}"
+
+
+def fair_sentence(raw_gap, adj_gap, outcome, version="students", ci=None):
+    """Headline for the fair comparison. ci = (low, high) of the adjusted gap, added as a 95% range
+    (for a shortfall, as the size of the shortfall)."""
     rate = "Pell graduation rate" if outcome == "pell" else "graduation rate"
     enrolls = _ENROLLS.get(version, _ENROLLS["students"])
     higher_lower = "higher" if raw_gap > 0 else "lower"
     first = f"Before adjustment, HBCUs' {rate} is {_pts(raw_gap)} {higher_lower} than other schools'."
+    has_ci = ci is not None and not _isnan(ci[0]) and not _isnan(ci[1])
     if round(adj_gap, 1) > 0:
-        above = f"{_pts(adj_gap)} above expected relative to other schools."
+        rng = f" ({_range(ci[0], ci[1])})" if has_ci else ""
+        above = f"{_pts(adj_gap)} above expected{rng} relative to other schools."
         second = (f"After accounting for {enrolls}, "
                   + (f"HBCUs' Pell graduation rate is {above}" if outcome == "pell"
                      else f"HBCUs graduate at a rate {above}"))
     else:
         verb = "widens" if abs(adj_gap) > abs(raw_gap) else "narrows"
-        second = f"After accounting for {enrolls}, the gap {verb} to {_pts(adj_gap)}."
+        rng = f" ({_range(-ci[1], -ci[0])})" if has_ci else ""
+        second = f"After accounting for {enrolls}, the gap {verb} to {_pts(adj_gap)}{rng}."
     return f"{first} {second}"
+
+
+def race_sentence(gap, ci_low, ci_high, outcome="overall"):
+    """Second headline: the race-adjusted result, as a description with its range. Says 'not clearly
+    different from zero' only when the interval includes 0."""
+    if round(gap, 1) == 0:
+        rel = "at about the expected rate"
+        lead = ("Adding students' race and ethnicity to the model, "
+                + (f"HBCUs' Pell graduation rate is {rel}" if outcome == "pell"
+                   else f"HBCUs graduate {rel}"))
+    else:
+        rel = f"{_pts(gap)} {'above' if gap > 0 else 'below'} expected"
+        lead = ("Adding students' race and ethnicity to the model, "
+                + (f"HBCUs' Pell graduation rate is {rel}" if outcome == "pell"
+                   else f"HBCUs graduate at a rate {rel}"))
+    s = f"{lead} ({_range(ci_low, ci_high)})"
+    if ci_low <= 0 <= ci_high:
+        s += ", a difference that is not clearly different from zero"
+    return s + "."
+
+
+TERM_LABELS = {
+    "const": "Intercept", "pell_share": "Pell share", "parttime_share": "Part-time share",
+    "age25_share": "Share aged 25 and over", "sat": "SAT average", "sat_imputed": "SAT estimated (flag)",
+    "adm_rate": "Admission rate", "log_ugds": "Undergraduate enrollment (log)",
+    "private": "Private control", "instr_per_fte": "Instructional spending per student",
+    "endow_per_fte": "Endowment per student", "race_black": "Black share",
+    "race_hisp": "Hispanic share", "race_asian": "Asian share",
+    "race_aian": "American Indian / Alaska Native share", "race_nhpi": "Pacific Islander share",
+    "race_2mor": "Two or more races share", "race_nra": "Nonresident share",
+    "race_unkn": "Race unknown share"}
+
+
+def term_label(term):
+    return TERM_LABELS.get(term, str(term))
+
+
+def fmt_p(p):
+    """p-value text: '<0.001' instead of '0.000'; blank for missing."""
+    if _isnan(p):
+        return "—"
+    return "<0.001" if p < 0.001 else f"{p:.3f}"
+
+
+def top_contributions(contrib, unitid, outcome, n=6):
+    """The n largest contributions (by absolute size) for one school and outcome, with readable
+    labels. Empty frame when the school has none."""
+    c = contrib[(contrib["unitid"] == unitid) & (contrib["outcome"] == outcome)].dropna(
+        subset=["contribution"])
+    c = c.reindex(c["contribution"].abs().sort_values(ascending=False).index).head(n)
+    return pd.DataFrame({"term": c["term"].values, "label": [term_label(t) for t in c["term"]],
+                         "contribution": c["contribution"].astype(float).values})
+
+
+NOT_REPORTED = "Not reported"
+
+
+def repayment_stack(values, statuses):
+    """Segments (label, share of 100) for one stacked bar. `values` maps a status key to a 0-100
+    value (NaN = suppressed); `statuses` is the ordered [{key, label}]. Whatever the reported
+    statuses leave out, including every suppressed status, is one 'Not reported' segment, never a 0."""
+    segs = []
+    for st_ in statuses:
+        v = values.get(st_["key"])
+        if not _isnan(v) and v > 0:
+            segs.append([st_["label"], float(v)])
+    total = sum(v for _, v in segs)
+    if total > 100:  # rounding in the source can overshoot a little
+        segs = [[k, v * 100 / total] for k, v in segs]
+        total = 100.0
+    segs.append([NOT_REPORTED, max(0.0, 100.0 - total)])
+    return [(k, v) for k, v in segs]
+
+
+def repayment_group_medians(df, statuses):
+    """Median of each status among schools that report it (suppressed schools are skipped, not
+    counted as 0), as {key: value}; a status nobody reports is NaN. Callers pass these to
+    repayment_stack, which scales them down to 100 if the medians overshoot."""
+    return {s["key"]: (df[s["key"]].median() if s["key"] in df and df[s["key"]].notna().any()
+                       else float("nan")) for s in statuses}
 
 
 def _signed(x):
