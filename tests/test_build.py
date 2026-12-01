@@ -33,6 +33,7 @@ def _scorecard(rng) -> pd.DataFrame:
              _row(HBCU_NOGR, "No GR HBCU", HBCU=1), _row(9004, "Two-year", ICLEVEL=2, PREDDEG=2)]
     sc = pd.DataFrame(rows, columns=COLS)
     sc[REPAY] = [f"{v:.2f}" for v in rng.uniform(0.1, 0.6, len(sc))]
+    sc["BBRR2_FED_UG_DFLT_SUPP"] = [f"{v:.2f}" for v in rng.uniform(0.0, 0.2, len(sc))]
     return sc
 
 
@@ -66,7 +67,8 @@ def raw(tmp_path):
 def test_build_end_to_end(raw):
     from pipeline.build_data import build
     out = build(raw)
-    assert set(out) == {"institutions", "predictions", "model_summary", "fit_stats", "fair_gap"}
+    assert set(out) == {"institutions", "predictions", "model_summary", "fit_stats", "fair_gap",
+                        "contributions"}
 
     pred = out["predictions"]
     combos = set(zip(pred.version, pred.outcome))
@@ -93,9 +95,16 @@ def test_build_institution_columns_and_units(raw):
     test_optional = inst[inst.unitid == 100].iloc[0]                # i == 0 -> SAT "NULL"
     assert test_optional.sat_imputed and np.isfinite(test_optional.sat)
     assert inst.repayment_rate.between(10, 60).all()                # 0-1 source -> points
+    assert (inst.repay_makeprog == inst.repayment_rate).all()
+    assert inst.repay_dflt.between(0, 20).all() and inst.repay_noprog.isna().all()
     pred = build(raw)["predictions"]
     assert list(pred.columns) == ["unitid", "version", "outcome", "expected", "actual", "gap", "se",
-                                  "label", "in_common_set", "expected_clipped"]
+                                  "label_version", "label", "in_common_set", "expected_clipped"]
+    # the robust label is one value per school and outcome, and firm only if every version agrees
+    per = pred.groupby(["unitid", "outcome"])
+    assert (per["label"].nunique() == 1).all()
+    firm = pred[pred["label"] != "about as expected"]
+    assert (firm["label"] == firm["label_version"]).all()
 
 
 def test_choose_repayment_uses_first_candidate_with_coverage():
@@ -114,8 +123,13 @@ def test_main_writes_csvs_and_meta(raw, tmp_path_factory, capsys):
     from pipeline.build_data import main
     out = tmp_path_factory.mktemp("processed")
     main(raw=raw, out=out)
-    for name in ("institutions", "predictions", "model_summary", "fit_stats", "fair_gap"):
+    for name in ("institutions", "predictions", "model_summary", "fit_stats", "fair_gap",
+                 "contributions"):
         assert (out / f"{name}.csv").exists()
+    fg = pd.read_csv(out / "fair_gap.csv")
+    assert {"ci_low", "ci_high"} <= set(fg.columns) and fg[["ci_low", "ci_high"]].notna().all().all()
+    contrib = pd.read_csv(out / "contributions.csv")
+    assert list(contrib.columns) == ["unitid", "outcome", "term", "contribution"]
     meta = json.loads((out / "meta.json").read_text())
     assert meta["grad_years"] == "2022–2024"
     assert meta["scorecard_file"] == "Most-Recent-Cohorts-Institution.csv"
@@ -123,6 +137,11 @@ def test_main_writes_csvs_and_meta(raw, tmp_path_factory, capsys):
     assert meta["gr_files"] == [f"GR{y}.csv" for y in YEARS] + [f"GR{y}_PELL_SSL.csv" for y in YEARS]
     assert len(meta["built_at"]) == 10
     assert "making progress" in meta["repayment_note"]
+    statuses = {r["key"]: r for r in meta["repayment_statuses"]}
+    assert set(statuses) == {"repay_makeprog", "repay_dflt"}         # only those the release carries
+    assert statuses["repay_dflt"]["column"] == "BBRR2_FED_UG_DFLT_SUPP"
+    assert statuses["repay_makeprog"]["label"] == "Making progress"
+    assert set(meta["contribution_base"]) == {"overall", "pell"}
     sens = meta["sensitivity"]["sat_impute_without_hbcu"]
     assert {(r["outcome"], r["weighting"]) for r in sens} == {
         (o, w) for o in ("overall", "pell") for w in ("students", "schools")}
@@ -130,6 +149,7 @@ def test_main_writes_csvs_and_meta(raw, tmp_path_factory, capsys):
     assert np.isfinite(meta["sat_hbcu_residual"])
     printed = capsys.readouterr().out
     assert "Universe" in printed and "Tiny HBCU" in printed and "cv_r2" in printed
+    assert "Robust labels" in printed and "ci_low" in printed
 
 
 def test_more_than_one_scorecard_file_is_an_error(raw):

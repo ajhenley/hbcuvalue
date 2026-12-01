@@ -154,7 +154,7 @@ def test_clipped_prediction_flagged_and_never_firm(universe_df):
     uid = df.loc[15, "unitid"]
     row = preds.query("unitid==@uid and version=='students' and outcome=='overall'").iloc[0]
     assert row.expected_clipped and row.expected == 100
-    assert row.label == "about as expected"
+    assert row.label_version == "about as expected"
     assert preds.expected_clipped.dtype == bool
     assert not preds.query("expected > 0 and expected < 100").expected_clipped.any()
 
@@ -179,3 +179,115 @@ def test_hbcu_never_a_model_term(universe_df):
     _, summary, _ = predict_all(df)
     assert not summary.term.str.contains("hbcu", case=False).any()
     assert {"students", "resources", "race"} == set(summary.version)
+
+
+# --- robust labels -------------------------------------------------------------------------------
+A, M, B = "clearly above", "about as expected", "clearly below"
+
+
+def _preds(rows):
+    return pd.DataFrame(rows, columns=["unitid", "version", "outcome", "label_version"])
+
+
+def _alt(rows):
+    return pd.DataFrame(rows, columns=["unitid", "version", "outcome", "label_version", "sat_imputed"])
+
+
+def test_robust_label_firm_when_all_versions_agree():
+    from pipeline.model import robust_labels
+    p = _preds([(1, v, "overall", B) for v in VERSIONS] + [(1, v, "pell", A) for v in VERSIONS])
+    out = robust_labels(p, _alt([]))
+    assert out.tolist() == [B] * 3 + [A] * 3
+    assert out.index.equals(p.index)
+
+
+def test_robust_label_not_firm_when_one_version_disagrees():
+    from pipeline.model import robust_labels
+    p = _preds([(1, "students", "overall", B), (1, "resources", "overall", B),
+                (1, "race", "overall", M), (2, "students", "overall", A),
+                (2, "race", "overall", B)])   # school 2: opposite directions; no resources row
+    assert robust_labels(p, _alt([])).tolist() == [M] * 5
+
+
+def test_robust_label_school_missing_a_version_judged_on_rows_it_has():
+    from pipeline.model import robust_labels
+    p = _preds([(1, "students", "overall", A), (1, "race", "overall", A)])
+    assert robust_labels(p, _alt([])).tolist() == [A, A]
+
+
+def test_robust_label_imputed_school_flipping_under_alt_imputation_is_not_firm():
+    from pipeline.model import robust_labels
+    p = _preds([(1, v, "overall", B) for v in VERSIONS] + [(2, v, "overall", B) for v in VERSIONS])
+    alt = _alt([(1, "students", "overall", M, True), (1, "resources", "overall", B, True),
+                (1, "race", "overall", B, True)]
+               + [(2, v, "overall", B, True) for v in VERSIONS])
+    assert robust_labels(p, alt).tolist() == [M] * 3 + [B] * 3
+
+
+def test_robust_label_non_imputed_school_ignores_alternative():
+    from pipeline.model import robust_labels
+    p = _preds([(1, v, "overall", A) for v in VERSIONS])
+    alt = _alt([(1, v, "overall", B, False) for v in VERSIONS])
+    assert robust_labels(p, alt).tolist() == [A] * 3
+
+
+# --- fair-gap bootstrap CIs -----------------------------------------------------------------------
+def test_fair_gap_ci_contains_point_estimate_and_is_deterministic(universe_df):
+    df = impute_sat(_test_optional(universe_df))
+    preds, _, _ = predict_all(df)
+    a = fair_gap(df, preds)
+    b = fair_gap(df, preds)
+    assert {"ci_low", "ci_high"} <= set(a.columns)
+    assert len(a) == 16 and a[["ci_low", "ci_high"]].notna().all().all()
+    assert ((a.ci_low <= a.gap) & (a.gap <= a.ci_high) & (a.ci_low < a.ci_high)).all()
+    pd.testing.assert_frame_equal(a, b)
+    c = fair_gap(df, preds, seed=7)
+    assert not np.allclose(a.ci_low, c.ci_low)          # the seed actually drives the resampling
+
+
+def test_fair_gap_ci_matches_hand_bootstrap(universe_df):
+    df = impute_sat(_test_optional(universe_df))
+    preds, _, _ = predict_all(df)
+    fg = fair_gap(df, preds, n_boot=500, seed=3).set_index(["basis", "outcome", "weighting"])
+    c = (preds.query("version=='students' and outcome=='overall' and in_common_set")
+         .merge(df[["unitid", "hbcu", "grad_n"]], on="unitid").sort_values("unitid"))
+    h, o = c[c.hbcu], c[~c.hbcu]
+    rng = np.random.default_rng(3)
+    ih = rng.integers(0, len(h), (500, len(h))); io = rng.integers(0, len(o), (500, len(o)))
+    g = lambda d, i: (d.gap.to_numpy()[i] * d.grad_n.to_numpy()[i]).sum(1) / d.grad_n.to_numpy()[i].sum(1)
+    lo, hi = np.percentile(g(h, ih) - g(o, io), [2.5, 97.5])
+    row = fg.loc[("students", "overall", "students")]
+    assert row.ci_low == pytest.approx(lo) and row.ci_high == pytest.approx(hi)
+
+
+def test_fair_gap_point_estimates_unchanged_by_bootstrap(universe_df):
+    df = impute_sat(_test_optional(universe_df))
+    preds, _, _ = predict_all(df)
+    with_ci, without = fair_gap(df, preds), fair_gap(df, preds, n_boot=0)
+    assert (with_ci.gap == without.gap).all() and without.ci_low.isna().all()
+
+
+# --- contributions --------------------------------------------------------------------------------
+def test_contributions_sum_to_fitted_value(universe_df):
+    from pipeline.model import contributions, fit
+    df = impute_sat(_test_optional(universe_df))
+    mf = model_frame(df, "students", "overall")
+    res = fit(mf, VERSIONS["students"])
+    c = contributions(mf, res.params)
+    assert list(c.columns) == ["unitid", "term", "contribution"]
+    assert set(c.term) == set(VERSIONS["students"]) and len(c) == len(mf) * len(VERSIONS["students"])
+    base = np.average(res.fittedvalues, weights=mf.w)
+    total = c.groupby("unitid").contribution.sum().reindex(mf.unitid).to_numpy() + base
+    assert np.allclose(total, res.fittedvalues.to_numpy())
+    # one term by hand: coef x (x - weighted mean of x)
+    uid = mf.unitid.iloc[4]
+    want = res.params["sat"] * (mf.sat.iloc[4] - np.average(mf.sat, weights=mf.w))
+    assert c.query("unitid==@uid and term=='sat'").contribution.item() == pytest.approx(want)
+
+
+def test_contributions_all_covers_both_outcomes(universe_df):
+    from pipeline.model import contributions_all
+    df = impute_sat(_test_optional(universe_df))
+    c, base = contributions_all(df)
+    assert list(c.columns) == ["unitid", "outcome", "term", "contribution"]
+    assert set(c.outcome) == {"overall", "pell"} and set(base) == {"overall", "pell"}

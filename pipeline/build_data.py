@@ -12,9 +12,11 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from pipeline.data import apply_universe, pool_grad, scorecard_features  # noqa: E402
+from pipeline.data import (REPAY_STATUSES, apply_universe, pool_grad,  # noqa: E402
+                           repayment_breakdown, repayment_status_columns, scorecard_features)
 from pipeline.io import files, num, read_csv  # noqa: E402
-from pipeline.model import _SAT_INPUTS, fair_gap, impute_sat, predict_all  # noqa: E402
+from pipeline.model import (LABELS, _SAT_INPUTS, contributions_all, fair_gap,  # noqa: E402
+                            impute_sat, predict_all, robust_labels)
 
 ROOT = Path(__file__).resolve().parents[1]
 RAW = ROOT / "data" / "raw"
@@ -54,9 +56,9 @@ INSTITUTION_COLS = [
     "pell_share", "parttime_share", "age25_share", "sat", "sat_imputed", "adm_rate", "ugds",
     "log_ugds", "instr_per_fte", "endow_per_fte", "race_black", "race_hisp", "race_asian",
     "race_aian", "race_nhpi", "race_2mor", "race_nra", "race_unkn", "race_white", "earnings_10yr",
-    "median_debt", "repayment_rate", "grad_n", "grad_rate", "pell_n", "pell_rate", "grad_years",
+    "median_debt", "repayment_rate", *[f"repay_{s}" for s in REPAY_STATUSES], "grad_n", "grad_rate", "pell_n", "pell_rate", "grad_years",
 ]
-OUTPUTS = ["institutions", "predictions", "model_summary", "fit_stats", "fair_gap"]
+OUTPUTS = ["institutions", "predictions", "model_summary", "fit_stats", "fair_gap", "contributions"]
 
 
 def scorecard_path(raw: Path) -> Path:
@@ -82,11 +84,18 @@ def choose_repayment(sc: pd.DataFrame, universe_ids) -> tuple[str | None, float]
     return None, 0.0
 
 
-def sat_sensitivity(df: pd.DataFrame) -> list[dict]:
-    """Students-version fair gaps if SAT were imputed without the HBCU input (the pre-ruling-K
-    imputation), kept so the methods tab can show how much that choice matters."""
+def alt_sat_predictions(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(frame, predictions) with SAT imputed without the HBCU input (the pre-ruling-K imputation).
+    The predictions carry each school's `sat_imputed` flag, as `robust_labels` expects."""
     alt = impute_sat(df, use_hbcu=False)
-    fg = fair_gap(alt, predict_all(alt)[0])
+    preds = predict_all(alt)[0]
+    return alt, preds.merge(alt[["unitid", "sat_imputed"]], on="unitid", how="left")
+
+
+def sat_sensitivity(alt: pd.DataFrame, alt_preds: pd.DataFrame) -> list[dict]:
+    """Students-version fair gaps under the alternative SAT imputation, kept so the methods tab can
+    show how much that choice matters (point estimates only)."""
+    fg = fair_gap(alt, alt_preds, n_boot=0).drop(columns=["ci_low", "ci_high"])
     rows = fg[fg["basis"] == "students"]
     return [{k: (round(v, 3) if isinstance(v, float) else v) for k, v in r.items()}
             for r in rows.to_dict("records")]
@@ -126,18 +135,25 @@ def _build(raw: Path) -> tuple[dict[str, pd.DataFrame], dict]:
     repay_col, coverage = choose_repayment(sc, df.loc[df["in_universe"], "unitid"])
     repay = scorecard_features(sc, repayment_col=repay_col)[["unitid", "repayment_rate"]]
     df = df.merge(repay, on="unitid", how="left")
+    status_cols = repayment_status_columns(sc.columns, repay_col)
+    df = df.merge(repayment_breakdown(sc, status_cols), on="unitid", how="left")
     df["grad_years"] = grad_years
 
-    sensitivity = sat_sensitivity(df)
+    alt, alt_preds = alt_sat_predictions(df)
+    sensitivity = sat_sensitivity(alt, alt_preds)
     sat_resid = sat_hbcu_residual(df)
     df = impute_sat(df)
     predictions, model_summary, fit_stats = predict_all(df)
+    predictions.insert(predictions.columns.get_loc("label_version") + 1, "label",
+                       robust_labels(predictions, alt_preds))
+    contributions, contribution_base = contributions_all(df)
     frames = {
         "institutions": df[INSTITUTION_COLS],
         "predictions": predictions,
         "model_summary": model_summary,
         "fit_stats": fit_stats,
         "fair_gap": fair_gap(df, predictions),
+        "contributions": contributions,
     }
     meta = {
         "grad_years": grad_years,
@@ -145,11 +161,16 @@ def _build(raw: Path) -> tuple[dict[str, pd.DataFrame], dict]:
         "repayment_column": repay_col,
         "repayment_coverage": round(coverage, 3),
         "repayment_note": REPAYMENT_NOTES.get(repay_col) if repay_col else None,
+        "repayment_statuses": [{"key": f"repay_{s}", "status": s, "column": status_cols[s],
+                                "label": label} for s, label in REPAY_STATUSES.items()
+                               if s in status_cols],
         "gr_files": [gr_paths[y].name for y in use] + [pell_paths[y].name for y in use
                                                         if y in pell_paths],
         "built_at": dt.date.today().isoformat(),
         "sat_hbcu_residual": sat_resid,
         "sensitivity": {"sat_impute_without_hbcu": sensitivity},
+        "contribution_version": "students",
+        "contribution_base": {k: round(v, 6) for k, v in contribution_base.items()},
     }
     return frames, meta
 
@@ -227,6 +248,26 @@ def summary(frames: dict[str, pd.DataFrame], meta: dict) -> str:
     lines.append(f"Clipped predictions (forced 'about as expected'): {len(clipped)} rows, "
                  f"{clipped['unitid'].nunique()} schools; HBCUs: {clipped_hb['unitid'].nunique()} "
                  f"({', '.join(hb.set_index('unitid').loc[clipped_hb['unitid'].unique(), 'name'])})")
+    keys = [r["key"] for r in meta.get("repayment_statuses", [])]
+    if keys:
+        full = uni[keys].dropna()
+        total = full.sum(axis=1)
+        lines.append(f"Repayment statuses ({len(keys)}): sum of shares for {len(full)} universe "
+                     f"schools with all statuses reported: median {total.median():.1f}, "
+                     f"5th-95th pct {total.quantile(.05):.1f}-{total.quantile(.95):.1f}, "
+                     f"within 98-102: {total.between(98, 102).mean():.0%}")
+    hb_ids = set(hb["unitid"])
+    lines.append("HBCU label counts, robust label vs per-version label (label_version):")
+    for (version, outcome), g in pred[pred["unitid"].isin(hb_ids)].groupby(["version", "outcome"],
+                                                                            sort=False):
+        rob = g["label"].value_counts().reindex(LABELS, fill_value=0)
+        per = g["label_version"].value_counts().reindex(LABELS, fill_value=0)
+        lines.append(f"  {version}/{outcome}: robust " + ", ".join(f"{k} {v}" for k, v in rob.items())
+                     + " | per-version " + ", ".join(f"{k} {v}" for k, v in per.items()))
+    lines.append("Robust labels: firm only if every version (and, for imputed SAT, the older "
+                 "imputation) agrees.")
+    lines.append("Fair gap (HBCU minus other schools, common set, 95% bootstrap CI):")
+    lines.append(frames["fair_gap"].to_string(index=False, float_format=lambda v: f"{v:.2f}"))
     sens = pd.DataFrame(meta["sensitivity"]["sat_impute_without_hbcu"])
     lines.append("Sensitivity, students-version gap with SAT imputed WITHOUT hbcu input:")
     lines.append(sens.to_string(index=False, float_format=lambda v: f"{v:.2f}"))

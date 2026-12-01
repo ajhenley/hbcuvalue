@@ -1,4 +1,6 @@
 """Scorecard feature engineering and the model universe filter."""
+import re
+
 import numpy as np
 import pandas as pd
 
@@ -19,6 +21,21 @@ RACE_COLS = ["race_black", "race_hisp", "race_asian", "race_aian", "race_nhpi",
 STUDENT_COLS = ["pell_share", "parttime_share", "age25_share", "sat", "sat_imputed",
                 "adm_rate", "log_ugds", "private"]
 RESOURCE_COLS = ["instr_per_fte", "endow_per_fte"]
+
+# Borrower status two years into repayment, Scorecard BBRR{n}_FED_UG_<CODE>[_SUPP] columns (share of
+# the cohort's undergraduate federal borrowers in each status). The Scorecard data dictionary is
+# not in data/raw/, so the meanings are inferred from the column codes; the Nov 2026 release
+# carries all eight. Order is the display order.
+REPAY_STATUSES = {
+    "makeprog": "Making progress",
+    "paidinfull": "Paid in full",
+    "noprog": "Not making progress",
+    "dfr": "Deferment",
+    "fbr": "Forbearance",
+    "dlnq": "Delinquent",
+    "dflt": "Default",
+    "discharge": "Discharged",
+}
 
 CONTROL = {1: "Public", 2: "Private nonprofit", 3: "Private for-profit"}
 _RACE_SRC = ["UGDS_BLACK", "UGDS_HISP", "UGDS_ASIAN", "UGDS_AIAN", "UGDS_NHPI",
@@ -70,6 +87,30 @@ def scorecard_features(sc: pd.DataFrame, repayment_col: str | None = None) -> pd
     out["iclevel"] = _col(sc, "ICLEVEL")
     out["preddeg"] = _col(sc, "PREDDEG")
     out["curroper"] = _col(sc, "CURROPER")
+    return out
+
+
+def repayment_status_columns(columns, repayment_col: str | None) -> dict[str, str]:
+    """{status: source column} for the borrower-status breakdown of the same cohort as
+    `repayment_col` (a BBRR*_FED_UG_MAKEPROG[_SUPP] column). The _SUPP suffix must match: the _SUPP
+    and unsuppressed columns cover different repayment cohorts, so they are never mixed. Statuses
+    the release doesn't carry are left out; any other `repayment_col` gives {}."""
+    m = re.fullmatch(r"(BBRR\d+_FED_UG)_MAKEPROG(_SUPP)?", repayment_col or "")
+    if not m:
+        return {}
+    prefix, supp = m.group(1), m.group(2) or ""
+    cols = set(columns)
+    found = {s: f"{prefix}_{s.upper()}{supp}" for s in REPAY_STATUSES}
+    return {s: c for s, c in found.items() if c in cols}
+
+
+def repayment_breakdown(sc: pd.DataFrame, status_cols: dict[str, str]) -> pd.DataFrame:
+    """unitid plus `repay_<status>` for every status in REPAY_STATUSES, in points (0-100; the
+    source is a 0-1 share). Statuses absent from `status_cols` are NaN."""
+    sc = sc.reset_index(drop=True)
+    out = pd.DataFrame({"unitid": _col(sc, "UNITID").astype(int)})
+    for s in REPAY_STATUSES:
+        out[f"repay_{s}"] = _col(sc, status_cols[s]) * 100 if s in status_cols else np.nan
     return out
 
 

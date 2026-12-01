@@ -4,7 +4,8 @@ import pytest
 
 from conftest import (CLOSED_ID, FORPROFIT_ID, HBCU_ID, NOENDOW_ID, OPEN_ID, PRIVATE_ID,
                       SUPPRESSED_ID, TWOYEAR_ID, with_grad)
-from pipeline.data import GR_CODES, apply_universe, pool_grad, scorecard_features
+from pipeline.data import (GR_CODES, REPAY_STATUSES, apply_universe, pool_grad, repayment_breakdown,
+                           repayment_status_columns, scorecard_features)
 
 
 def test_features_parse_suppressed_as_nan(scorecard_raw):
@@ -177,3 +178,30 @@ def test_unclassified_or_missing_preddeg_gets_neutral_reason(scorecard_raw):
     u = apply_universe(f).set_index("unitid")
     for uid in (PRIVATE_ID, NOENDOW_ID):
         assert u.loc[uid, "excluded_reason"] == "not mainly a bachelor's-granting institution (IPEDS)"
+
+
+STATUS_CODES = ["DFLT", "DLNQ", "FBR", "DFR", "NOPROG", "MAKEPROG", "PAIDINFULL", "DISCHARGE"]
+
+
+def test_repayment_status_columns_match_the_chosen_cohort():
+    cols = (["UNITID"] + [f"BBRR2_FED_UG_{s}" for s in STATUS_CODES]
+            + [f"BBRR2_FED_UG_{s}_SUPP" for s in STATUS_CODES if s != "DISCHARGE"]
+            + [f"BBRR2_FED_UGCOMP_{s}_SUPP" for s in STATUS_CODES])
+    supp = repayment_status_columns(cols, "BBRR2_FED_UG_MAKEPROG_SUPP")
+    assert supp["makeprog"] == "BBRR2_FED_UG_MAKEPROG_SUPP" and supp["dflt"] == "BBRR2_FED_UG_DFLT_SUPP"
+    assert "discharge" not in supp                       # never mixes in the other cohort's column
+    plain = repayment_status_columns(cols, "BBRR2_FED_UG_MAKEPROG")
+    assert set(plain) == set(REPAY_STATUSES) and plain["noprog"] == "BBRR2_FED_UG_NOPROG"
+    assert repayment_status_columns(cols, "RPY_3YR_RT_SUPP") == {}
+    assert repayment_status_columns(cols, None) == {}
+
+
+def test_repayment_breakdown_in_points_with_all_columns():
+    sc = pd.DataFrame({"UNITID": [1, 2], "BBRR2_FED_UG_MAKEPROG_SUPP": ["0.4", "PrivacySuppressed"],
+                       "BBRR2_FED_UG_DFLT_SUPP": ["0.1", "0.2"]})
+    cols = repayment_status_columns(sc.columns, "BBRR2_FED_UG_MAKEPROG_SUPP")
+    out = repayment_breakdown(sc, cols)
+    assert list(out.columns) == ["unitid"] + [f"repay_{s}" for s in REPAY_STATUSES]
+    assert out.repay_makeprog.tolist()[0] == pytest.approx(40) and np.isnan(out.repay_makeprog[1])
+    assert out.repay_dflt.tolist() == pytest.approx([10, 20])
+    assert out.repay_noprog.isna().all()                 # status absent from the release
