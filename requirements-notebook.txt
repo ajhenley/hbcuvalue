@@ -1,0 +1,8 @@
+pandas>=2.0
+numpy
+plotly>=6.1.1
+jupyterlab
+statsmodels>=0.14
+scikit-learn
+# optional: lets the notebook save static chart images (for viewing on GitHub)
+kaleido>=1.0

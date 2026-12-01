@@ -1,0 +1,91 @@
+# HBCU Value-Added Dashboard
+
+How do HBCU graduation rates compare with what we would expect given the students each school enrolls?
+
+Raw graduation rates mostly reflect who a school enrolls. This dashboard estimates an expected six-year graduation rate for each school from its student mix, then shows how far the actual rate sits from it. It is built on public federal data (College Scorecard and IPEDS Graduation Rates, pooled over the 2021–2023 cohorts). The comparison covers 1,604 public and private nonprofit four-year schools, 80 of the 101 HBCUs among them. Gaps are descriptive: they show how a result compares with expectation, not why.
+
+Built by Alton J. Henley.
+
+It has four tabs:
+
+- **Beating the odds.** Which schools do better or worse than their student mix predicts, with similar-expected-rate comparisons.
+- **The fair comparison.** The HBCU minus other-school gap, raw and after accounting for student mix, for all students and for Pell students. About 27 points raw becomes about 4 points after student mix (students-weighted, overall). Most of the raw gap tracks who HBCUs enroll.
+- **Scorecard.** For any school: expected rate, actual rate, gap and label in every model version, plus earnings, debt and repayment.
+- **Data & methods.** Sources, definitions, checks and caveats.
+
+## Analysis notebook
+
+`notebooks/value_added_analysis.ipynb` walks through the analysis step by step. It imports `pipeline.data` and `pipeline.model`, the same code that builds the dashboard:
+
+1. Loads and cleans the raw files.
+2. Applies the universe filter and shows what each rule removes.
+3. Checks our rates against IPEDS's own.
+4. Fits each model version, with residual diagnostics by fitted value and cohort size.
+5. Shows the fair-comparison result, weighted and unweighted.
+6. Ends with a `scorecard(name)` function you can run for any school.
+
+To run it, you need the raw files in `data/raw/` (see Refresh the data):
+
+```bash
+pip install -r requirements-notebook.txt
+jupyter lab notebooks/value_added_analysis.ipynb
+```
+
+The saved copy includes its outputs, so it can be read without running anything. Charts are interactive in Jupyter. To also save static images that display on GitHub, run with `PLOTLY_RENDERER="notebook_connected+png"`.
+
+## Run it locally
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+The processed data in `data/processed/` is included, so the app runs immediately. The app needs only the packages in `requirements.txt`; `statsmodels` and `scikit-learn` are for the pipeline and notebook (`requirements-dev.txt`, `requirements-notebook.txt`).
+
+## Deploy
+
+**Streamlit Community Cloud (free, easiest).** Push this folder to a GitHub repo, then go to share.streamlit.io and choose New app. Pick the repo and set `app.py` as the entry point.
+
+**Heroku**, same setup as your other apps:
+
+```bash
+heroku create hbcu-value-added
+git push heroku main
+```
+
+The `Procfile` and `.python-version` are already set up.
+
+## Refresh the data
+
+1. Run `python pipeline/download.py`. It fetches the IPEDS graduation-rate files (and the IPEDS derived rates used for validation) into `data/raw/`. The College Scorecard institution file is a manual download from collegescorecard.ed.gov/data; the script prints instructions.
+2. Run `python pipeline/build_data.py`. It picks up years by file name, prefers revised (`_RV`) files, pools the three most recent cohorts, rewrites `data/processed/` and prints a summary (universe size, excluded HBCUs, SAT fill-in rates, fit statistics and the validation check).
+
+Raw files are git-ignored because they're large.
+
+## Method notes
+
+- **Outcome.** Six-year bachelor's graduation rate = completers / cohort, pooled over the 2021–2023 cohorts. The Pell rate is left blank where the Pell cohort is under 30.
+- **Universe.** Public and private nonprofit four-year schools that mainly award bachelor's degrees, are open, and have a six-year cohort of at least 30: 1,604 schools. Excluded HBCUs are listed in the Data & methods tab with reasons.
+- **Models.** Weighted least squares (weights = cohort size) with robust standard errors, in three versions: Students; Students + resources; Students + race. Expected rates are out-of-fold (5-fold cross-validation), so no school is predicted by a model that saw it. Cross-validated R-squared is about 0.81 for the Students version (overall).
+- **Labels.** A school is "clearly above" or "clearly below" only when its gap is at least 2 standard errors from zero and at least 3 points; otherwise "about as expected". The standard error combines the school's sampling noise with prediction uncertainty. A school whose expected rate had to be capped at 0 or 100 is never given a firm label. Among 80 HBCUs in the Students/overall version, 11 are clearly above, 29 about as expected and 40 clearly below.
+- **Missing SAT.** Missing SAT is estimated from the other student predictors plus HBCU status, and flagged. HBCU status is used only in that fill-in step and never in the graduation model, because HBCUs that report SAT scores average about 79 points below what the other inputs predict. The earlier fill-in (without HBCU status) is kept in `meta.json` under `sensitivity` and shown in the methods tab.
+- **Validation.** Our rates, for the latest cohort year alone, are compared with IPEDS's own derived six-year rate (DRVGR `GBA6RTT`). The largest difference is 0.5 points across the 1,601 schools with an IPEDS rate. Howard is 68.9 vs 69, Morehouse 52.7 vs 53 and NC A&T 55.3 vs 55. College Navigator wasn't reachable, so IPEDS's own derived rate was used. Results are in `data/processed/validation.csv`.
+- **Repayment.** Uses the Scorecard column named in `meta.json` (`BBRR2_FED_UG_MAKEPROG_SUPP`, borrowers making progress two years after entering repayment), with about 93% coverage of the universe. It is shown, not modeled.
+- **What this does not show.** Gaps do not say why a school is above or below expectation, and nothing here shows that any school or practice causes an outcome.
+
+## Design notes
+
+Type is Public Sans, bundled in `static/fonts/` under the SIL Open Font License, so the app needs no external font service. The palette matches the author's HBCU R1 dashboard: blue for the selected school, orange for reference lines, warm gray for other schools. Every chart has hover detail and the tables are sortable.
+
+## Project layout
+
+```
+app.py, app_helpers.py     Streamlit app and its helpers
+notebooks/                 analysis notebook (value_added_analysis.ipynb)
+pipeline/download.py       fetch raw IPEDS files
+pipeline/build_data.py     raw files -> tidy tables (data.py, model.py hold the logic)
+data/processed/            institutions, predictions, model_summary, fit_stats, fair_gap, validation, meta.json
+data/raw/                  raw downloads (git-ignored)
+tests/                     pytest suite
+```
