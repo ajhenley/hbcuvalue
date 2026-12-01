@@ -103,8 +103,9 @@ def similar_expected(preds, inst, unitid, version, band=5.0):
 
 def validation_summary(val, names):
     """Agreement with IPEDS' own six-year rate, plus the rows for the named schools."""
-    d = val["diff"].abs()
-    return {"n": int(len(val)), "max_abs": float(d.max()), "within_1": int((d <= 1).sum()),
+    d = val["diff"].dropna().abs()
+    return {"n": int(len(d)), "no_rate": int(len(val) - len(d)), "max_abs": float(d.max()),
+            "within_1": int((d <= 1).sum()),
             "rows": val[val["name"].isin(names)]}
 
 

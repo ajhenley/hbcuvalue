@@ -338,8 +338,8 @@ def render_methods():
     st.markdown(
         "Where a school reports no SAT score, it is filled in from the school's other student predictors "
         "plus HBCU status, and flagged as estimated. HBCU status is used only in this fill-in step, never in "
-        "the graduation model, because HBCUs that report SAT scores sit well below what the other inputs "
-        f"predict. SAT scores are estimated for {sat_h:.0%} of HBCUs and {sat_all:.0%} of all schools in the "
+        "the graduation model, because HBCUs that report SAT scores average about "
+        f"{abs(meta['sat_hbcu_residual']):.0f} points below what the other inputs predict. SAT scores are estimated for {sat_h:.0%} of HBCUs and {sat_all:.0%} of all schools in the "
         "model.")
     cur = fair[(fair["basis"] == "students")].set_index(["outcome", "weighting"])["gap"]
     old = pd.DataFrame(meta["sensitivity"]["sat_impute_without_hbcu"]).set_index(["outcome", "weighting"])["gap"]
@@ -361,8 +361,9 @@ def render_methods():
                             ["Howard University", "Morehouse College", "North Carolina A & T State University"])
     st.markdown(
         f"We compared our pooled rate with the six-year rate IPEDS reports itself (DRVGR, GBA6RTT, {latest}) "
-        f"for {vs['n']:,} schools. The largest difference is {vs['max_abs']:.1f} points, and {vs['within_1']:,} "
-        f"are within 1 point. Small differences are expected because we pool three cohorts.")
+        f"for {vs['n']:,} schools that have an IPEDS rate ({vs['no_rate']:,} schools have none). The largest "
+        f"difference is {vs['max_abs']:.1f} points, and {vs['within_1']:,} are within 1 point. Small "
+        "differences are expected because we pool three cohorts.")
     r = vs["rows"]
     _plain(pd.DataFrame({"School": r["name"].values, "Our rate": r["our_rate"].values,
                          "IPEDS rate": r["ipeds_gba6rtt"].values, "Difference": r["diff"].values}),

@@ -1,5 +1,6 @@
 from app_helpers import fair_sentence, hover_html, table_frame, fmt_gap, fmt_money, fmt_rate, percentile
 import pandas as pd
+import numpy as np
 
 
 def test_fair_sentence_reads_naturally():
@@ -100,8 +101,10 @@ def test_validation_summary():
     v = pd.DataFrame({"unitid": [1, 2, 3], "name": ["Howard University", "Other", "Morehouse College"],
                       "our_rate": [60, 50, 70], "ipeds_gba6rtt": [60.4, 52.5, 70.0],
                       "diff": [-0.4, -2.5, 0.0]})
+    v = pd.concat([v, pd.DataFrame({"unitid": [4], "name": ["No rate"], "our_rate": [50.0],
+                                    "ipeds_gba6rtt": [np.nan], "diff": [np.nan]})], ignore_index=True)
     s = validation_summary(v, ["Howard University", "Morehouse College", "Absent"])
-    assert s["n"] == 3 and s["max_abs"] == 2.5 and s["within_1"] == 2
+    assert s["n"] == 3 and s["no_rate"] == 1 and s["max_abs"] == 2.5 and s["within_1"] == 2
     assert list(s["rows"]["name"]) == ["Howard University", "Morehouse College"]
 
 

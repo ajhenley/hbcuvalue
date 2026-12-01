@@ -127,6 +127,7 @@ def test_main_writes_csvs_and_meta(raw, tmp_path_factory, capsys):
     assert {(r["outcome"], r["weighting"]) for r in sens} == {
         (o, w) for o in ("overall", "pell") for w in ("students", "schools")}
     assert all(r["basis"] == "students" and np.isfinite(r["gap"]) for r in sens)
+    assert np.isfinite(meta["sat_hbcu_residual"])
     printed = capsys.readouterr().out
     assert "Universe" in printed and "Tiny HBCU" in printed and "cv_r2" in printed
 

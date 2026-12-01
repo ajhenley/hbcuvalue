@@ -13,6 +13,7 @@
     "gr2023_pell_ssl.csv"
   ],
   "built_at": "2026-12-01",
+  "sat_hbcu_residual": -78.8,
   "sensitivity": {
     "sat_impute_without_hbcu": [
       {

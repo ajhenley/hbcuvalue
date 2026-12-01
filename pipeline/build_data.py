@@ -7,13 +7,14 @@ import json
 import sys
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pipeline.data import apply_universe, pool_grad, scorecard_features  # noqa: E402
 from pipeline.io import files, num, read_csv  # noqa: E402
-from pipeline.model import fair_gap, impute_sat, predict_all  # noqa: E402
+from pipeline.model import _SAT_INPUTS, fair_gap, impute_sat, predict_all  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 RAW = ROOT / "data" / "raw"
@@ -91,6 +92,19 @@ def sat_sensitivity(df: pd.DataFrame) -> list[dict]:
             for r in rows.to_dict("records")]
 
 
+def sat_hbcu_residual(df: pd.DataFrame) -> float | None:
+    """Mean SAT shortfall (points, negative = below) of HBCUs that report SAT, relative to what the
+    other student-mix inputs predict for them (OLS fit on all reporting universe schools, no HBCU input)."""
+    inputs = _SAT_INPUTS
+    x = df[inputs].astype(float)
+    ok = df["in_universe"].astype(bool) & df["sat"].notna() & x.notna().all(axis=1)
+    A = np.column_stack([np.ones(ok.sum()), x[ok].to_numpy()])
+    beta, *_ = np.linalg.lstsq(A, df.loc[ok, "sat"].astype(float).to_numpy(), rcond=None)
+    resid = df.loc[ok, "sat"].astype(float).to_numpy() - A @ beta
+    h = df.loc[ok, "hbcu"].astype(bool).to_numpy()
+    return round(float(resid[h].mean()), 1) if h.any() else None
+
+
 def _build(raw: Path) -> tuple[dict[str, pd.DataFrame], dict]:
     raw = Path(raw)
     sc_file = scorecard_path(raw)
@@ -115,6 +129,7 @@ def _build(raw: Path) -> tuple[dict[str, pd.DataFrame], dict]:
     df["grad_years"] = grad_years
 
     sensitivity = sat_sensitivity(df)
+    sat_resid = sat_hbcu_residual(df)
     df = impute_sat(df)
     predictions, model_summary, fit_stats = predict_all(df)
     frames = {
@@ -133,6 +148,7 @@ def _build(raw: Path) -> tuple[dict[str, pd.DataFrame], dict]:
         "gr_files": [gr_paths[y].name for y in use] + [pell_paths[y].name for y in use
                                                         if y in pell_paths],
         "built_at": dt.date.today().isoformat(),
+        "sat_hbcu_residual": sat_resid,
         "sensitivity": {"sat_impute_without_hbcu": sensitivity},
     }
     return frames, meta
