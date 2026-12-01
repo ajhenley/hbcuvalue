@@ -146,3 +146,12 @@ def test_bad_arguments_raise():
         pool_grad({}, {})
     with pytest.raises(ValueError):
         pool_grad({2024: gr_frame(1, 100, 50)}, {}, years=0)
+
+
+def test_repayment_column_is_a_parameter_in_points(scorecard_raw):
+    sc = scorecard_raw.assign(BBRR2_FED_UG_MAKEPROG="0.25")
+    sc.loc[sc.UNITID == SUPPRESSED_ID, "BBRR2_FED_UG_MAKEPROG"] = "PS"
+    f = scorecard_features(sc, repayment_col="BBRR2_FED_UG_MAKEPROG").set_index("unitid")
+    assert f.loc[HBCU_ID, "repayment_rate"] == pytest.approx(25.0)
+    assert np.isnan(f.loc[SUPPRESSED_ID, "repayment_rate"])
+    assert scorecard_features(sc)["repayment_rate"].isna().all()   # no column chosen -> NaN

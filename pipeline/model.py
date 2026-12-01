@@ -54,7 +54,13 @@ def _design(mf: pd.DataFrame, predictors: list[str]) -> pd.DataFrame:
 
 
 def fit(mf: pd.DataFrame, predictors: list[str]):
-    """WLS of y on predictors plus a constant, weighted by w, with HC1 robust SEs."""
+    """WLS of y on predictors plus a constant, weighted by w, with HC1 robust SEs.
+
+    Raises ValueError if any predictor is constant in `mf` (its coefficient would be meaningless).
+    """
+    constant = [c for c in predictors if mf[c].nunique(dropna=False) < 2]
+    if constant:
+        raise ValueError(f"Zero-variance predictor(s) in model frame: {', '.join(constant)}")
     return sm.WLS(mf["y"], _design(mf, predictors), weights=mf["w"]).fit(cov_type="HC1")
 
 

@@ -6,6 +6,12 @@ from pipeline.model import (VERSIONS, cv_predict, fair_gap, gap_se, impute_sat, 
                             model_frame, predict_all)
 
 
+def _test_optional(df, rows=(5, 20, 40, 60, 80, 100)):
+    """Blank SAT for a few schools so `sat_imputed` varies (fit() rejects constant predictors)."""
+    df = df.copy(); df.loc[list(rows), "sat"] = np.nan
+    return df
+
+
 def test_impute_fills_missing_and_flags(universe_df):
     df = universe_df.copy(); df.loc[0, "sat"] = np.nan
     out = impute_sat(df)
@@ -80,7 +86,7 @@ def test_impute_clips_and_requires_enough_rows(universe_df):
 
 
 def test_cv_prediction_excludes_own_row(universe_df):
-    df = impute_sat(universe_df); mf = model_frame(df, "students", "overall")
+    df = impute_sat(_test_optional(universe_df)); mf = model_frame(df, "students", "overall")
     base = cv_predict(mf, VERSIONS["students"]).set_index("unitid").expected
     mf2 = mf.copy(); mf2.loc[mf2.index[0], "y"] += 40
     moved = cv_predict(mf2, VERSIONS["students"]).set_index("unitid").expected
@@ -88,7 +94,7 @@ def test_cv_prediction_excludes_own_row(universe_df):
 
 
 def test_cv_recovers_signal(universe_df):
-    preds, _, stats = predict_all(impute_sat(universe_df))
+    preds, _, stats = predict_all(impute_sat(_test_optional(universe_df)))
     s = stats.query("version=='students' and outcome=='overall'").iloc[0]
     assert s.cv_r2 > 0.5 and s.cv_r2 <= s.r2
 
@@ -105,7 +111,7 @@ def test_zero_rate_se_still_finite():
 
 
 def test_common_set_and_fair_gap(universe_df):
-    df = impute_sat(universe_df); df.loc[3, "endow_per_fte"] = np.nan
+    df = impute_sat(_test_optional(universe_df)); df.loc[3, "endow_per_fte"] = np.nan
     preds, _, _ = predict_all(df)
     uid = df.loc[3, "unitid"]
     assert not preds.query("unitid==@uid").in_common_set.any()
@@ -115,3 +121,11 @@ def test_common_set_and_fair_gap(universe_df):
     raw = fg.query("basis=='raw' and outcome=='overall' and weighting=='schools'").gap.item()
     common = preds.query("version=='students' and outcome=='overall' and in_common_set").merge(df[["unitid","hbcu"]])
     assert raw == pytest.approx(common[common.hbcu].actual.mean() - common[~common.hbcu].actual.mean())
+
+
+def test_fit_rejects_zero_variance_predictor(universe_df):
+    from pipeline.model import fit
+    mf = model_frame(impute_sat(universe_df), "students", "overall")
+    mf["private"] = 1.0
+    with pytest.raises(ValueError, match="private"):
+        fit(mf, VERSIONS["students"])

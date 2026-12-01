@@ -1,0 +1,15 @@
+{
+  "grad_years": "2021–2023",
+  "scorecard_file": "Most-Recent-Cohorts-Institution_11022026.csv",
+  "repayment_column": "BBRR2_FED_UG_MAKEPROG",
+  "repayment_coverage": 0.572,
+  "gr_files": [
+    "gr2021_rv.csv",
+    "gr2022_rv.csv",
+    "gr2023.csv",
+    "gr2021_pell_ssl_rv.csv",
+    "gr2022_pell_ssl_rv.csv",
+    "gr2023_pell_ssl.csv"
+  ],
+  "built_at": "2026-12-01"
+}

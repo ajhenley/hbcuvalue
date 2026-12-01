@@ -1,0 +1,17 @@
+basis,outcome,weighting,gap,n_hbcu,n_other
+raw,overall,students,-27.31150144005524,78,1411
+raw,overall,schools,-23.59955586400371,78,1411
+students,overall,students,-5.539811639545584,78,1411
+students,overall,schools,-7.0329241053909515,78,1411
+resources,overall,students,-5.628762342685862,78,1411
+resources,overall,schools,-7.122933568293536,78,1411
+race,overall,students,1.8566292861404876,78,1411
+race,overall,schools,0.10555752882456337,78,1411
+raw,pell,students,-19.496614035392014,77,1370
+raw,pell,schools,-19.64475657788182,77,1370
+students,pell,students,-4.331066411246453,77,1370
+students,pell,schools,-5.578536930947539,77,1370
+resources,pell,students,-4.718659232419204,77,1370
+resources,pell,schools,-6.147121525237924,77,1370
+race,pell,students,1.471147642563838,77,1370
+race,pell,schools,-0.28571161142802715,77,1370

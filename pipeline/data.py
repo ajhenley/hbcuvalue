@@ -21,7 +21,6 @@ STUDENT_COLS = ["pell_share", "parttime_share", "age25_share", "sat", "sat_imput
 RESOURCE_COLS = ["instr_per_fte", "endow_per_fte"]
 
 CONTROL = {1: "Public", 2: "Private nonprofit", 3: "Private for-profit"}
-REPAYMENT_COL = "RPY_3YR_RT"  # chosen at build time (Task 5); NaN when the column is absent
 _RACE_SRC = ["UGDS_BLACK", "UGDS_HISP", "UGDS_ASIAN", "UGDS_AIAN", "UGDS_NHPI",
              "UGDS_2MOR", "UGDS_NRA", "UGDS_UNKN", "UGDS_WHITE"]
 _HELPERS = ["iclevel", "preddeg", "curroper"]
@@ -34,7 +33,9 @@ def _col(sc: pd.DataFrame, name: str) -> pd.Series:
     return pd.to_numeric(sc[name], errors="coerce")
 
 
-def scorecard_features(sc: pd.DataFrame) -> pd.DataFrame:
+def scorecard_features(sc: pd.DataFrame, repayment_col: str | None = None) -> pd.DataFrame:
+    """Feature columns from a raw Scorecard frame. `repayment_col` (chosen at build time) is a
+    0-1 share in the source and is stored in points as `repayment_rate`; None gives NaN."""
     sc = sc.reset_index(drop=True)
     code = _col(sc, "CONTROL")
     ugds, grads = _col(sc, "UGDS"), _col(sc, "GRADS").fillna(0)
@@ -64,7 +65,8 @@ def scorecard_features(sc: pd.DataFrame) -> pd.DataFrame:
         out[dst] = _col(sc, src)
     out["earnings_10yr"] = _col(sc, "MD_EARN_WNE_P10")
     out["median_debt"] = _col(sc, "GRAD_DEBT_MDN")
-    out["repayment_rate"] = _col(sc, REPAYMENT_COL)
+    out["repayment_rate"] = (_col(sc, repayment_col) * 100 if repayment_col
+                             else pd.Series(np.nan, index=sc.index))
     out["iclevel"] = _col(sc, "ICLEVEL")
     out["preddeg"] = _col(sc, "PREDDEG")
     out["curroper"] = _col(sc, "CURROPER")
