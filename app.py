@@ -8,7 +8,11 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from app_helpers import LABELS, OUTCOME_LABELS, VERSION_LABELS, fair_sentence, fmt_gap, hover_html, table_frame
+import re
+
+from app_helpers import (CLIP_NOTE, LABELS, OUTCOME_LABELS, VERSION_LABELS, enrolls_rows, fair_sentence, fmt_gap,
+                         fmt_money, fmt_rate, hbcu_gaps_listing, hover_html, sat_shares, similar_expected,
+                         table_frame, validation_summary)
 
 ROOT = Path(__file__).parent
 DATA = ROOT / "data" / "processed"
@@ -115,7 +119,7 @@ tab_odds, tab_fair, tab_card, tab_about = st.tabs(
 with tab_odds:
     section("Which schools beat the odds?",
             f"Each dot is a school, placed by the graduation rate its students were expected to reach "
-            f"({VERSION_LABELS[version].lower()} model) and the rate it reached. Above the dashed line means "
+            f"(model: {VERSION_LABELS[version]}) and the rate it reached. Above the dashed line means "
             f"a school graduated more than expected. Showing: {out_label.lower()}.")
     others = sel[~sel["hbcu"]]
     hbcus = sel[sel["hbcu"] & (sel["unitid"] != me.unitid)]
@@ -161,7 +165,7 @@ with tab_odds:
     cfg = {"Expected": st.column_config.NumberColumn(format="%.1f%%"),
            "Actual": st.column_config.NumberColumn(format="%.1f%%"),
            "Gap": st.column_config.NumberColumn(format="%+.1f pts"),
-           "Cohort size": st.column_config.NumberColumn(format="%d"),
+           "Cohort size": st.column_config.NumberColumn(format="localized"),
            "Note": st.column_config.TextColumn(width="medium")}
     st.dataframe(tbl, hide_index=True, use_container_width=True, column_config=cfg)
 
@@ -202,10 +206,187 @@ with tab_fair:
     for col, lab in zip(cols, LABELS):
         col.metric(lab.capitalize(), int(counts.get(lab, 0)))
 
-# Tab 3: scorecard (next task)
-with tab_card:
-    section("Scorecard", "Coming soon.")
 
-# Tab 4: data & methods (next task)
+
+def _plain(df, **kw):
+    st.dataframe(df, hide_index=True, use_container_width=True, **kw)
+
+
+def _meter_for(me, pr, oc):
+    """One scorecard meter. pr = this school's prediction row for outcome oc (or None)."""
+    actual = me["pell_rate" if oc == "pell" else "grad_rate"]
+    title = "Pell students" if oc == "pell" else "All students"
+    if pd.isna(actual):
+        return meter(title, "—", None, "Cohort under 30 or not reported")
+    if pr is None or pd.isna(pr["expected"]):
+        return meter(title, fmt_rate(actual), None, "No expected rate for this model version")
+    pct = actual / pr["expected"] if pr["expected"] > 0 else 0
+    note = f"{fmt_gap(pr['gap'])}, {pr['label']}" + (f" ({CLIP_NOTE})" if pr["expected_clipped"] else "")
+    return meter(title, f"{fmt_rate(actual)}<small>vs {fmt_rate(pr['expected'])} expected</small>", pct, note)
+
+
+def render_scorecard():
+    mp = pred[(pred["version"] == version) & (pred["unitid"] == me.unitid)].set_index("outcome")
+    get = lambda oc: mp.loc[oc] if oc in mp.index else None  # noqa: E731
+    st.markdown(
+        f"<div class='hero'><div class='hero-kicker'>{me['control']} HBCU, model: {VERSION_LABELS[version]}</div>"
+        f"<h1>{pick}</h1><div class='hero-sub'>{me['city']}, {me['state']}. Six-year bachelor's graduation "
+        f"rates, cohorts {GRAD_YEARS}. The orange mark is the expected rate.</div>"
+        f"<div class='hero-grid'>{_meter_for(me, get('overall'), 'overall')}"
+        f"{_meter_for(me, get('pell'), 'pell')}<div></div></div></div>", unsafe_allow_html=True)
+    if get("overall") is None:
+        why = me["excluded_reason"] if isinstance(me["excluded_reason"], str) and me["excluded_reason"] else \
+            "missing data for this model version"
+        st.info(f"{pick} has no expected rate here: {why}. The raw rates and after-college figures are "
+                "still shown.")
+
+    section("Who it enrolls", "Each value, and how it ranks among the schools in the model "
+            "(100% means higher than every other school; the line marks the middle).")
+    rows = []
+    for r in enrolls_rows(me, inst[inst["in_universe"]]):
+        p = r["percentile"]
+        bar = ("<span class='pval'>—</span>" if p is None else
+               f"<div class='pbar'><div class='ptrack'><div class='pfill' style='width:{p * 100:.0f}%'></div>"
+               f"<div class='pmid'></div></div><span class='pval'>{p:.0%}</span></div>")
+        rows.append(f"<tr><td>{r['label']}</td><td class='v'>{r['value']}</td><td>{bar}</td></tr>")
+    st.markdown("<div class='score-wrap'><table class='score'><thead><tr><th>Measure</th><th>Value</th>"
+                "<th>Percentile</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>",
+                unsafe_allow_html=True)
+
+    sim_ids = similar_expected(pred, inst, me.unitid, version)["unitid"]
+    sim, ref = inst[inst["unitid"].isin(sim_ids)], hbcu[hbcu["in_universe"]]
+    section("After college", "Federal figures for the same school. The last column is the median of non-HBCU "
+            "schools whose expected overall graduation rate is within 5 points of this school's"
+            + (f" ({len(sim)} schools)." if len(sim) else "; none are available for this model version."))
+    med = lambda df, c, f: f(df[c].median()) if df[c].notna().any() else "—"  # noqa: E731
+    pct1 = lambda x: "—" if pd.isna(x) else f"{x:.1f}%"  # noqa: E731
+    rows = []
+    for lbl, c, f in [("Median earnings, 10 years after entry", "earnings_10yr", fmt_money),
+                      ("Median debt of graduates", "median_debt", fmt_money),
+                      ("Borrowers making repayment progress", "repayment_rate", pct1)]:
+        rows.append(f"<tr><td>{lbl}</td><td class='v'>{f(me[c])}</td><td class='m'>{med(ref, c, f)}</td>"
+                    f"<td class='m'>{med(sim, c, f)}</td></tr>")
+    st.markdown("<div class='score-wrap'><table class='score'><thead><tr><th>Measure</th><th>This school</th>"
+                "<th>HBCU median</th><th>Similar-expected schools</th></tr></thead><tbody>"
+                + "".join(rows) + "</tbody></table></div>", unsafe_allow_html=True)
+
+    with st.expander("See the numbers"):
+        vals = me.drop(labels=["hbcu", "in_universe"], errors="ignore")
+        _plain(pd.DataFrame({"Field": vals.index, "Value": ["—" if pd.isna(v) else str(v) for v in vals.values]}))
+        mine_all = pred[pred["unitid"] == me.unitid][["version", "outcome", "expected", "actual", "gap", "se",
+                                                       "label", "expected_clipped"]]
+        if mine_all.empty:
+            st.caption("No predictions for this school in any model version.")
+        else:
+            _plain(mine_all)
+
+
+def render_methods():
+    latest = max(int(y) for f in meta["gr_files"] for y in re.findall(r"gr(20\d\d)", f))
+    sat_h, sat_all = sat_shares(inst)
+    section("Where the data comes from")
+    st.markdown(
+        f"Graduation rates come from IPEDS Graduation Rates survey files ({', '.join(meta['gr_files'])}) "
+        f"for cohorts {GRAD_YEARS}, with Pell-recipient rates from the matching Pell files. Each rate is "
+        f"completers divided by cohort, summed over the three most recent years. Student and school "
+        f"characteristics, earnings, debt and repayment come from the College Scorecard file "
+        f"`{meta['scorecard_file']}`. Data were built on {meta['built_at']}.")
+    section("Which schools are included")
+    st.markdown("Public and private nonprofit schools that mainly award bachelor's degrees, are currently "
+                "operating, and have a six-year bachelor's cohort of at least 30 students. Two-year HBCUs "
+                "and for-profit schools are out of scope, because their students, missions and graduation "
+                "measures differ too much to compare fairly with four-year schools.")
+    section("Three model versions", "Each predicts a school's graduation rate from its students. None uses "
+            "an HBCU indicator, so the model never sees which schools are HBCUs.")
+    st.markdown(
+        "- **Students:** Pell share, part-time share, share aged 25 and over, SAT average, admission rate, "
+        "enrollment size and public or private control.\n"
+        "- **Students + resources:** adds instructional spending per student and endowment per student. "
+        "Schools missing finance data drop out of this version.\n"
+        "- **Students + race:** adds the share of students of each race and ethnicity. White share is the "
+        "baseline category left out.\n\n"
+        "Models are weighted by cohort size. The expected rate for each school is a five-fold "
+        "cross-validated prediction, so a school is never predicted from its own result, and it is capped "
+        "at 0 and 100. The gap is actual minus expected.")
+    a, b = st.columns(2)
+    with a:
+        section(f"Coefficients, {VERSION_LABELS[version]}, {out_label.lower()}")
+        co = summary[(summary["version"] == version) & (summary["outcome"] == outcome)]
+        _plain(co[["term", "coef", "se", "p"]].rename(columns={"term": "Term", "coef": "Coefficient",
+               "se": "Std. error", "p": "p-value"}),
+               column_config={"Coefficient": st.column_config.NumberColumn(format="%.2f"),
+                              "Std. error": st.column_config.NumberColumn(format="%.2f"),
+                              "p-value": st.column_config.NumberColumn(format="%.3f")})
+        st.caption("Robust (HC1) standard errors. Coefficients describe associations in the data.")
+    with b:
+        section(f"Fit, {out_label.lower()}")
+        ft = fit[fit["outcome"] == outcome].copy()
+        ft["version"] = ft["version"].map(VERSION_LABELS)
+        _plain(ft[["version", "n", "r2", "cv_r2", "resid_sd"]].rename(columns={
+            "version": "Version", "n": "Schools", "r2": "R²", "cv_r2": "CV R²",
+            "resid_sd": "Miss (pts)"}),
+            column_config={"R²": st.column_config.NumberColumn(format="%.2f"),
+                           "CV R²": st.column_config.NumberColumn(format="%.2f"),
+                           "Miss (pts)": st.column_config.NumberColumn(format="%.1f")})
+    section("How labels are set")
+    st.markdown("A school is labelled clearly above or clearly below only when its gap is at least 2 standard "
+                "errors from zero and at least 3 percentage points. Otherwise it is about as expected. The "
+                "standard error combines the school's own sampling noise with the uncertainty in its "
+                "prediction. A school whose expected rate had to be capped at 0 or 100 is never given a "
+                "firm label.")
+    section("Missing SAT scores")
+    st.markdown(
+        "Where a school reports no SAT score, it is filled in from the school's other student predictors "
+        "plus HBCU status, and flagged as estimated. HBCU status is used only in this fill-in step, never in "
+        "the graduation model, because HBCUs that report SAT scores sit well below what the other inputs "
+        f"predict. SAT scores are estimated for {sat_h:.0%} of HBCUs and {sat_all:.0%} of all schools in the "
+        "model.")
+    cur = fair[(fair["basis"] == "students")].set_index(["outcome", "weighting"])["gap"]
+    old = pd.DataFrame(meta["sensitivity"]["sat_impute_without_hbcu"]).set_index(["outcome", "weighting"])["gap"]
+    sens = pd.DataFrame([{"Group": OUTCOME_LABELS[o], "Weighting": "By students" if w == "students" else "By schools",
+                          "Current fill-in": fmt_gap(cur.get((o, w))),
+                          "Older fill-in (no HBCU status)": fmt_gap(old.get((o, w)))}
+                         for o in OUTCOME_LABELS for w in ("students", "schools")])
+    st.caption("Average HBCU minus other-school gap, Students version, under each fill-in:")
+    _plain(sens)
+    section("Unweighted fair-gap figures")
+    st.markdown("The comparison tab weights each school by its cohort. Counting every school equally gives:")
+    uw = fair[fair["weighting"] == "schools"].copy()
+    uw["Basis"] = uw["basis"].map({"raw": "Raw graduation rate", **VERSION_LABELS})
+    uw["Group"] = uw["outcome"].map(OUTCOME_LABELS)
+    uw["Gap"] = uw["gap"].map(fmt_gap)
+    _plain(uw[["Basis", "Group", "Gap", "n_hbcu", "n_other"]].rename(columns={"n_hbcu": "HBCUs", "n_other": "Other schools"}))
+    section("Checking our rates")
+    vs = validation_summary(pd.read_csv(DATA / "validation.csv"),
+                            ["Howard University", "Morehouse College", "North Carolina A & T State University"])
+    st.markdown(
+        f"We compared our pooled rate with the six-year rate IPEDS reports itself (DRVGR, GBA6RTT, {latest}) "
+        f"for {vs['n']:,} schools. The largest difference is {vs['max_abs']:.1f} points, and {vs['within_1']:,} "
+        f"are within 1 point. Small differences are expected because we pool three cohorts.")
+    r = vs["rows"]
+    _plain(pd.DataFrame({"School": r["name"].values, "Our rate": r["our_rate"].values,
+                         "IPEDS rate": r["ipeds_gba6rtt"].values, "Difference": r["diff"].values}),
+           column_config={c: st.column_config.NumberColumn(format="%.1f") for c in ["Our rate", "IPEDS rate", "Difference"]})
+    section("After-college measures")
+    st.markdown(f"Repayment: {meta['repayment_note']} Coverage: {meta['repayment_coverage']:.0%} of schools in "
+                "the model report it. Earnings and debt come from the Scorecard.")
+    ex, miss = hbcu_gaps_listing(inst, pred, version)
+    section("HBCUs without an expected rate")
+    st.markdown(f"HBCUs outside the model, and those in the model but missing data for the "
+                f"{VERSION_LABELS[version]} version, can still be opened on the Scorecard tab.")
+    _plain(pd.concat([ex.assign(group="Excluded"), miss.assign(group="Model version")])
+           .rename(columns={"name": "School", "reason": "Reason", "group": "Type"})[["School", "Type", "Reason"]])
+    section("What this does not show")
+    st.markdown("Gaps describe results; they do not say why a school's rate is higher or lower than "
+                "expected, and nothing here shows that any school or practice causes an outcome. A "
+                "residential-life predictor (share of students living on campus) was left out because "
+                "neither source carries that measure for most schools.")
+
+
+# Tab 3: scorecard
+with tab_card:
+    render_scorecard()
+
+# Tab 4: data & methods
 with tab_about:
-    section("Data & methods", "Coming soon.")
+    render_methods()

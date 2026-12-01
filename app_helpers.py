@@ -88,3 +88,59 @@ def table_frame(sel):
         "Label": t["label"].values,
         "Cohort size": t["n"].astype(float).values,
         "Note": [CLIP_NOTE if c else "" for c in t["expected_clipped"]]})
+
+
+def similar_expected(preds, inst, unitid, version, band=5.0):
+    """Non-HBCU rows (same version, overall) whose expected rate is within +/-band points of the school's."""
+    p = preds[(preds["version"] == version) & (preds["outcome"] == "overall")]
+    mine = p.loc[p["unitid"] == unitid, "expected"]
+    if mine.empty or pd.isna(mine.iloc[0]):
+        return p.iloc[0:0]
+    hbcu_ids = set(inst.loc[inst["hbcu"].astype(bool), "unitid"])
+    near = (p["expected"] - mine.iloc[0]).abs() <= band
+    return p[near & ~p["unitid"].isin(hbcu_ids) & (p["unitid"] != unitid)]
+
+
+def validation_summary(val, names):
+    """Agreement with IPEDS' own six-year rate, plus the rows for the named schools."""
+    d = val["diff"].abs()
+    return {"n": int(len(val)), "max_abs": float(d.max()), "within_1": int((d <= 1).sum()),
+            "rows": val[val["name"].isin(names)]}
+
+
+def hbcu_gaps_listing(inst, pred, version):
+    """(excluded HBCUs with reasons, in-universe HBCUs with no prediction in this version)."""
+    h = inst[inst["hbcu"].astype(bool)]
+    ex = h[~h["in_universe"].astype(bool)]
+    ex = pd.DataFrame({"name": ex["name"].values, "reason": ex["excluded_reason"].fillna("").values})
+    have = set(pred.loc[pred["version"] == version, "unitid"])
+    mi = h[h["in_universe"].astype(bool) & ~h["unitid"].isin(have)]
+    miss = pd.DataFrame({"name": mi["name"].values,
+                         "reason": ["missing data for this model version"] * len(mi)})
+    return ex, miss
+
+
+def sat_shares(inst):
+    """Share of SAT scores that are estimated: (HBCUs, all schools in the universe)."""
+    u = inst[inst["in_universe"].astype(bool)]
+    return (float(u.loc[u["hbcu"].astype(bool), "sat_imputed"].mean()), float(u["sat_imputed"].mean()))
+
+
+_ENROLL_SPEC = [("Share receiving Pell grants", "pell_share", "pct"),
+                ("Share attending part time", "parttime_share", "pct"),
+                ("Share aged 25 and over", "age25_share", "pct"),
+                ("SAT average", "sat", "int"),
+                ("Admission rate", "adm_rate", "pct"),
+                ("Undergraduate enrollment", "ugds", "int")]
+
+
+def enrolls_rows(me, universe):
+    """Each enrollment predictor's value and its percentile among universe schools."""
+    rows = []
+    for label, col, kind in _ENROLL_SPEC:
+        v = me[col]
+        if col == "sat" and bool(me.get("sat_imputed", False)):
+            label += " (estimated)"
+        text = "—" if _isnan(v) else (f"{v * 100:.0f}%" if kind == "pct" else f"{v:,.0f}")
+        rows.append({"label": label, "value": text, "percentile": percentile(universe[col], v)})
+    return rows
