@@ -50,8 +50,14 @@ def _pts(x):
 
 def _num(x):
     """Signed one-decimal number with a true minus; a rounded zero carries no sign."""
-    v = round(float(x), 1)
+    x = float(x)
+    if x != 0 and abs(x) < 0.05:  # would round to 0.0: keep two decimals so it does not read as borderline
+        return f"{'−' if x < 0 else ''}{abs(x):.2f}"
+    v = round(x, 1)
     return f"{abs(v):.1f}" if v == 0 else f"{'−' if v < 0 else ''}{abs(v):.1f}"
+
+
+fmt_bound = _num
 
 
 def _range(lo, hi):
@@ -94,7 +100,7 @@ def race_sentence(gap, ci_low, ci_high, outcome="overall"):
                    else f"HBCUs graduate at a rate {rel}"))
     s = f"{lead} ({_range(ci_low, ci_high)})"
     if ci_low <= 0 <= ci_high:
-        s += ", a difference that is not clearly different from zero"
+        s += ", which is not clearly different from zero"
     return s + "."
 
 
@@ -121,20 +127,22 @@ def fmt_p(p):
     return "<0.001" if p < 0.001 else f"{p:.3f}"
 
 
-def top_contributions(contrib, unitid, outcome, n=6):
+def top_contributions(contrib, unitid, outcome, n=6, sat_imputed=False):
     """The n largest contributions (by absolute size) for one school and outcome, with readable
     labels. Empty frame when the school has none."""
     c = contrib[(contrib["unitid"] == unitid) & (contrib["outcome"] == outcome)].dropna(
         subset=["contribution"])
     c = c.reindex(c["contribution"].abs().sort_values(ascending=False).index).head(n)
-    return pd.DataFrame({"term": c["term"].values, "label": [term_label(t) for t in c["term"]],
+    return pd.DataFrame({"term": c["term"].values, "label": [("SAT average (estimated)" if (t == "sat" and sat_imputed) else term_label(t))
+                              for t in c["term"]],
                          "contribution": c["contribution"].astype(float).values})
 
 
 NOT_REPORTED = "Not reported"
+OTHER_NOT_REPORTED = "Other / not reported"
 
 
-def repayment_stack(values, statuses):
+def repayment_stack(values, statuses, leftover=NOT_REPORTED):
     """Segments (label, share of 100) for one stacked bar. `values` maps a status key to a 0-100
     value (NaN = suppressed); `statuses` is the ordered [{key, label}]. Whatever the reported
     statuses leave out, including every suppressed status, is one 'Not reported' segment, never a 0."""
@@ -147,7 +155,7 @@ def repayment_stack(values, statuses):
     if total > 100:  # rounding in the source can overshoot a little
         segs = [[k, v * 100 / total] for k, v in segs]
         total = 100.0
-    segs.append([NOT_REPORTED, max(0.0, 100.0 - total)])
+    segs.append([leftover, max(0.0, 100.0 - total)])
     return [(k, v) for k, v in segs]
 
 

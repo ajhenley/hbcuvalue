@@ -268,14 +268,14 @@ def test_fair_sentence_with_ci_shortfall():
 
 def test_fair_sentence_with_ci_above_and_nan_ci():
     s = fair_sentence(-18.0, 1.5, "overall", ci=(-0.03, 3.0))
-    assert "1.5 points above expected (95% range 0.0 to 3.0) relative to other schools." in s
+    assert "1.5 points above expected (95% range −0.03 to 3.0) relative to other schools." in s
     assert fair_sentence(-18.0, -2.0, "overall", ci=(float("nan"), float("nan"))) == fair_sentence(-18.0, -2.0, "overall")
 
 
 def test_race_sentence_includes_zero():
     s = race_sentence(2.16, -0.03, 4.19)
     assert s == ("Adding students' race and ethnicity to the model, HBCUs graduate at a rate 2.2 points above "
-                 "expected (95% range 0.0 to 4.2), a difference that is not clearly different from zero.")
+                 "expected (95% range −0.03 to 4.2), which is not clearly different from zero.")
 
 
 def test_race_sentence_excludes_zero_and_pell_and_negative():
@@ -283,7 +283,7 @@ def test_race_sentence_excludes_zero_and_pell_and_negative():
     assert "not clearly" not in s and s.endswith("(95% range 1.0 to 5.0).")
     p = race_sentence(-2.0, -4.0, 0.5, "pell")
     assert "HBCUs' Pell graduation rate is 2 points below expected (95% range −4.0 to 0.5)" in p
-    assert "not clearly different from zero" in p
+    assert "not clearly different from zero" in p and "which is not clearly" in p
     assert "cause" not in s and "because" not in s
 
 
@@ -328,3 +328,24 @@ def test_top_contributions_largest_by_magnitude():
     assert list(t["term"]) == ["pell_share", "private", "adm_rate", "parttime_share", "age25_share", "log_ugds"]
     assert t["label"].iloc[0] == "Pell share"
     assert top_contributions(c, 3, "overall").empty and top_contributions(c, 1, "pell").empty
+
+
+def test_bound_formatting_small_values():
+    from app_helpers import fmt_bound
+    assert fmt_bound(-0.03) == "−0.03" and fmt_bound(0.04) == "0.04"
+    assert fmt_bound(0.0) == "0.0" and fmt_bound(-0.06) == "−0.1" and fmt_bound(4.19) == "4.2"
+    assert "−0.0 " not in race_sentence(2.16, -0.03, 4.19)
+
+
+def test_repayment_stack_custom_leftover_label():
+    from app_helpers import OTHER_NOT_REPORTED
+    segs = repayment_stack({"repay_makeprog": 60.0}, STATUSES, leftover=OTHER_NOT_REPORTED)
+    assert segs[-1] == (OTHER_NOT_REPORTED, 40.0)
+    assert repayment_stack({"repay_makeprog": 60.0}, STATUSES)[-1][0] == NOT_REPORTED
+
+
+def test_top_contributions_labels_estimated_sat():
+    c = pd.DataFrame({"unitid": [1, 1], "outcome": ["overall"] * 2, "term": ["sat", "pell_share"],
+                      "contribution": [-16.0, 1.0]})
+    assert top_contributions(c, 1, "overall", sat_imputed=True)["label"].iloc[0] == "SAT average (estimated)"
+    assert top_contributions(c, 1, "overall")["label"].iloc[0] == "SAT average"

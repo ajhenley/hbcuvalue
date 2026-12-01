@@ -9,8 +9,8 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from app_helpers import (CLIP_NOTE, LABELS, NOT_REPORTED, OUTCOME_LABELS, VERSION_LABELS, cohort_text,
-                         display_names, enrolls_rows, entry_years, fair_sentence, fmt_gap, fmt_money, fmt_p,
+from app_helpers import (CLIP_NOTE, LABELS, NOT_REPORTED, OTHER_NOT_REPORTED, OUTCOME_LABELS, VERSION_LABELS, cohort_text,
+                         display_names, enrolls_rows, entry_years, fair_sentence, fmt_bound, fmt_gap, fmt_money, fmt_p,
                          fmt_rate, hbcu_gaps_listing, hover_html, meter_ratio, numbers_frame, race_sentence,
                          repayment_group_medians, repayment_sentence, repayment_stack, sat_sensitivity_sentence,
                          sat_shares, sat_shortfall_clause, sign_disagreement, similar_expected, table_frame,
@@ -206,7 +206,7 @@ with tab_fair:
     # value labels sit beyond the end of each error bar so the two never overlap
     fig.add_trace(go.Scatter(
         x=[lo if v < 0 else hi for v, lo, hi in zip(vals, lows, highs)], y=labels, mode="text",
-        text=[fmt_gap(v) for v in vals], hoverinfo="skip", showlegend=False, cliponaxis=False,
+        text=[("  " + fmt_gap(v) if v >= 0 else fmt_gap(v) + "  ") for v in vals], hoverinfo="skip", showlegend=False, cliponaxis=False,
         textposition=["middle left" if v < 0 else "middle right" for v in vals],
         textfont=dict(color=INK, size=13)))
     fig.add_vline(x=0, line=dict(color=INK_2, width=1.5))
@@ -221,6 +221,7 @@ with tab_fair:
         st.markdown(f"**{fair_sentence(fg['raw'], fg[version], outcome, version, ci=(fr['ci_low'][version], fr['ci_high'][version]))}**")
         if "race" in fg.index:
             st.markdown(f"**{race_sentence(fg['race'], fr['ci_low']['race'], fr['ci_high']['race'], outcome)}**")
+            st.caption("Because nearly all schools with a majority-Black student body are HBCUs, this version partly compares HBCUs with one another; read it as a sensitivity check, not the main estimate.")
         row = fair[(fair["basis"] == "raw") & (fair["weighting"] == "students") & (fair["outcome"] == outcome)].iloc[0]
         st.caption(f"{int(row['n_hbcu'])} HBCUs and {int(row['n_other'])} other schools with data for every model version. "
                    "The 95% range reflects which schools are in the data, not uncertainty in the model itself; "
@@ -235,16 +236,16 @@ with tab_fair:
         st.info("No comparison is available for this selection.")
     st.plotly_chart(fig, use_container_width=True, config=CHART_CONFIG)
 
-    section(f"How individual HBCUs fare, {VERSION_LABELS[version].lower()} model",
-            f"Counts of HBCUs by label, {out_label.lower()} graduation rate.")
+    section("Label counts (firm in every version)",
+            f"HBCUs by label, {out_label.lower()} graduation rate, {VERSION_LABELS[version]} version.")
     hb_sel = sel[sel["hbcu"]]
     counts = hb_sel["label"].value_counts()
     cols = st.columns(3)
     for col, lab in zip(cols, LABELS):
         col.metric(lab.capitalize(), int(counts.get(lab, 0)))
     single = hb_sel["label_version"].value_counts()
-    st.caption("A firm label means the result holds in every model version we fit. Judged by one model "
-               "alone, the counts would be " + " / ".join(str(int(single.get(lab, 0))) for lab in LABELS)
+    st.caption("A firm label means the result holds in every model version we fit. Judged by the "
+               f"{VERSION_LABELS[version]} version alone, the counts would be " + " / ".join(str(int(single.get(lab, 0))) for lab in LABELS)
                + " (clearly above / about as expected / clearly below).")
 
 
@@ -278,13 +279,12 @@ def render_repayment(ref, sim):
     groups = [(pick, me.to_dict()), ("HBCU median", repayment_group_medians(ref, statuses)),
               ("Similar-expected schools", repayment_group_medians(sim, statuses))]
     fig = go.Figure()
-    seen = {}
-    for st_ in statuses + [{"key": None, "label": NOT_REPORTED, "status": None}]:
-        xs, ys = [], []
-        for name, vals in groups:
-            seg = dict(repayment_stack(vals, statuses))
-            xs.append(seg.get(st_["label"], 0.0))
-            ys.append(name)
+    stacks = [dict(repayment_stack(vals, statuses, NOT_REPORTED if i == 0 else OTHER_NOT_REPORTED))
+              for i, (_, vals) in enumerate(groups)]  # the school's own bar says "Not reported"
+    for st_ in statuses + [{"key": None, "label": NOT_REPORTED, "status": None},
+                           {"key": None, "label": OTHER_NOT_REPORTED, "status": None}]:
+        xs = [seg.get(st_["label"], 0.0) for seg in stacks]
+        ys = [name for name, _ in groups]
         if not any(x > 0 for x in xs):
             continue
         nr = st_["key"] is None
@@ -309,11 +309,11 @@ def render_repayment(ref, sim):
                "suppress small groups, so a status a school does not report is drawn in \"Not reported\", "
                "never as 0. For the HBCU and similar-expected bars, each status is the median across schools "
                "that report it, scaled down to 100% if the medians add to more; the leftover is "
-               "\"Not reported\".")
+               "\"Other / not reported\".")
 
 
 def render_contributions():
-    ct = top_contributions(contrib, me.unitid, outcome, 6)
+    ct = top_contributions(contrib, me.unitid, outcome, 6, sat_imputed=bool(me.get("sat_imputed", False)))
     if ct.empty:
         return
     section("What moves the expected rate")
@@ -332,8 +332,10 @@ def render_contributions():
     fig.update_xaxes(range=[lo - pad, hi + pad], title=f"Points, {out_label.lower()} expected rate")
     fig.update_yaxes(automargin=True)
     st.plotly_chart(fig, use_container_width=True, config=CHART_CONFIG)
-    st.caption("Points added to or subtracted from the average school's expected rate, from the Students "
-               "model fit to all schools. The cross-validated expected rate shown above can differ slightly. "
+    base = meta.get("contribution_base", {}).get(outcome)
+    avg = f" ({base:.1f}%)" if base is not None and not pd.isna(base) else ""
+    st.caption("Points added to or subtracted from the cohort-weighted average expected rate" + avg + ", from "
+               "the Students model fit to all schools. The cross-validated expected rate shown above can differ slightly. "
                "Blue adds, orange subtracts; the six largest are shown.")
 
 
@@ -441,7 +443,7 @@ def render_methods():
             "- **Students + resources:** adds instructional spending per student and endowment per student. "
             "Schools missing finance data drop out of this version.\n"
             "- **Students + race:** adds the share of students of each race and ethnicity. White share is the "
-            "baseline category left out.\n\n"
+            "baseline category left out. Because nearly all schools with a majority-Black student body are HBCUs, this version partly compares HBCUs with one another; read it as a sensitivity check, not the main estimate.\n\n"
             "Models are weighted by cohort size. The expected rate for each school is a five-fold "
             "cross-validated prediction, so a school is never predicted from its own result, and it is capped "
             "at 0 and 100. The gap is actual minus expected.")
@@ -487,7 +489,7 @@ def render_methods():
         ci["Basis"] = ci["basis"].map({"raw": "Raw graduation rate", **VERSION_LABELS})
         ci["Group"] = ci["outcome"].map(OUTCOME_LABELS)
         ci["Gap"] = ci["gap"].map(fmt_gap)
-        ci["95% range"] = [f"{fmt_gap(lo).replace(' pts', '')} to {fmt_gap(hi)}" for lo, hi in
+        ci["95% range"] = [f"{fmt_bound(lo)} to {fmt_bound(hi)} pts" for lo, hi in
                            zip(ci["ci_low"], ci["ci_high"])]
         st.caption("Average HBCU minus other-school gap, weighted by cohort size:")
         _plain(ci[["Basis", "Group", "Gap", "95% range"]])

@@ -181,3 +181,16 @@ def test_scorecard_without_contributions_shows_nothing():
     name = (miss if len(miss) else inst[inst.hbcu & ~inst.in_universe]).iloc[0]["name"]
     at = run(name)
     assert "What moves the expected rate" not in _tab_text(at, 2)
+
+
+def test_fix_pass_copy():
+    at = run()
+    caps = " ".join(c.value for c in at.tabs[1].caption)
+    assert "sensitivity check, not the main estimate" in caps
+    assert "Judged by the Students version alone" in caps
+    assert "Label counts (firm in every version)" in _tab_text(at, 1)
+    assert "which is not clearly different from zero" in _tab_text(at, 1)
+    assert "−0.03 to 4.2" in _tab_text(at, 1)
+    sc = " ".join(c.value for c in at.tabs[2].caption)
+    assert "cohort-weighted average expected rate (65.1%)" in sc and "Other / not reported" in sc
+    assert "sensitivity check, not the main estimate" in " ".join(m.value for m in at.tabs[3].expander[2].markdown)
