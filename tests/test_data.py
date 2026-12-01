@@ -1,9 +1,10 @@
 import numpy as np
+import pandas as pd
 import pytest
 
 from conftest import (CLOSED_ID, FORPROFIT_ID, HBCU_ID, NOENDOW_ID, OPEN_ID, PRIVATE_ID,
                       SUPPRESSED_ID, TWOYEAR_ID, with_grad)
-from pipeline.data import apply_universe, scorecard_features
+from pipeline.data import GR_CODES, apply_universe, pool_grad, scorecard_features
 
 
 def test_features_parse_suppressed_as_nan(scorecard_raw):
@@ -62,3 +63,47 @@ def test_small_cohort_hbcu_kept_with_reason(scorecard_raw):
     assert not u.loc[HBCU_ID, "in_universe"]
     assert "cohort" in u.loc[HBCU_ID, "excluded_reason"]
     assert u.loc[HBCU_ID, "excluded_reason"] == "6-year cohort under 30"
+
+
+def gr_frame(uid, cohort, done):
+    c = GR_CODES
+    return pd.DataFrame({"UNITID": [uid, uid, uid],
+                         c["gr_type_col"]: [c["gr_cohort"], c["gr_done"], 99],
+                         c["gr_count_col"]: [cohort, done, 7]})
+
+
+def pell_frame(uid, cohort, done):
+    c = GR_CODES
+    return pd.DataFrame({"UNITID": [uid, uid], c["pell_type_col"]: [c["pell_bach"], 99],
+                         c["pell_cohort_col"]: [cohort, 5], c["pell_done_col"]: [done, 5]})
+
+
+def test_pooled_rate_is_count_weighted():
+    gr = {2022: gr_frame(uid=1, cohort=100, done=50),
+          2023: gr_frame(uid=1, cohort=300, done=240),
+          2024: gr_frame(uid=1, cohort=100, done=60)}
+    out, label = pool_grad(gr, {}, years=3)
+    assert out.set_index("unitid").loc[1, "grad_rate"] == pytest.approx(350 / 500 * 100)
+    assert out.set_index("unitid").loc[1, "grad_n"] == 500
+    assert label == "2022\u20132024"
+
+
+def test_uses_three_most_recent_years_only():
+    gr = {y: gr_frame(uid=1, cohort=100, done=10 if y == 2020 else 50) for y in [2020, 2021, 2022, 2023]}
+    out, label = pool_grad(gr, {}, years=3)
+    assert out.grad_rate.item() == pytest.approx(50.0) and label == "2021\u20132023"
+
+
+def test_small_pell_cohort_gives_nan_rate():
+    out, _ = pool_grad({2024: gr_frame(1, 200, 100)}, {2024: pell_frame(1, cohort=20, done=10)}, years=1)
+    assert out.pell_rate.isna().item() and out.pell_n.item() == 20
+
+
+def test_pell_rate_pooled_when_cohort_large_enough():
+    out, _ = pool_grad({2024: gr_frame(1, 200, 100)}, {2024: pell_frame(1, cohort=40, done=10)}, years=1)
+    assert out.pell_rate.item() == pytest.approx(25.0)
+
+
+def test_school_without_pell_row_keeps_overall_and_nan_pell():
+    out, _ = pool_grad({2024: gr_frame(1, 200, 100)}, {}, years=1)
+    assert out.grad_rate.item() == 50.0 and out.pell_rate.isna().item()

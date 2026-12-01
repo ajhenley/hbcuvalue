@@ -5,6 +5,15 @@ import pandas as pd
 from pipeline.io import num
 
 MIN_COHORT = 30
+
+# Verified against the GR2023 and GR2023_PELL_SSL data dictionaries (Task 2 report).
+# GRTYPE 8 = bachelor's subcohort adjusted cohort; GRTYPE 12 = bachelor's completers within
+# 150% of normal time (13 is "in 4 years or less" and would understate 6-year rates).
+GR_CODES = {
+    "gr_type_col": "GRTYPE", "gr_count_col": "GRTOTLT", "gr_cohort": 8, "gr_done": 12,
+    "pell_type_col": "PSGRTYPE", "pell_bach": 2,
+    "pell_cohort_col": "PGADJCT", "pell_done_col": "PGCMBAC",
+}
 RACE_COLS = ["race_black", "race_hisp", "race_asian", "race_aian", "race_nhpi",
              "race_2mor", "race_nra", "race_unkn", "race_white"]
 STUDENT_COLS = ["pell_share", "parttime_share", "age25_share", "sat", "sat_imputed",
@@ -79,3 +88,45 @@ def apply_universe(df: pd.DataFrame) -> pd.DataFrame:
     df["in_universe"] = reason == ""
     keep = df["in_universe"] | df["hbcu"]
     return df.loc[keep].drop(columns=_HELPERS).reset_index(drop=True)
+
+
+def _sum_by_unit(frames: dict[int, pd.DataFrame], years: list[int], type_col: str, type_val: int,
+                 cols: dict[str, str]) -> pd.DataFrame:
+    """Sum the named count columns by unitid over `years`, for rows of one cohort type."""
+    parts = []
+    for y in years:
+        df = frames.get(y)
+        if df is None:
+            continue
+        sub = df[num(df[type_col]) == type_val]
+        part = pd.DataFrame({"unitid": num(sub["UNITID"])})
+        for dst, src in cols.items():
+            part[dst] = num(sub[src])
+        parts.append(part)
+    if not parts:
+        return pd.DataFrame(columns=["unitid", *cols])
+    allp = pd.concat(parts).dropna(subset=["unitid"])
+    allp["unitid"] = allp["unitid"].astype(int)
+    return allp.groupby("unitid", as_index=False).sum(min_count=1)
+
+
+def pool_grad(gr: dict[int, pd.DataFrame], gr_pell: dict[int, pd.DataFrame],
+              years: int = 3) -> tuple[pd.DataFrame, str]:
+    """Pool 6-year bachelor's outcomes over the most recent `years` GR years (rates 0-100).
+
+    Pooled rate = sum(completers) / sum(cohort) * 100. pell_rate is NaN where pell_n < MIN_COHORT.
+    """
+    c = GR_CODES
+    use = sorted(gr)[-years:]
+    label = f"{use[0]}\u2013{use[-1]}"
+    coh = _sum_by_unit(gr, use, c["gr_type_col"], c["gr_cohort"], {"grad_n": c["gr_count_col"]})
+    done = _sum_by_unit(gr, use, c["gr_type_col"], c["gr_done"], {"done": c["gr_count_col"]})
+    out = coh.merge(done, on="unitid", how="left")
+    out["grad_rate"] = out["done"] / out["grad_n"].where(out["grad_n"] > 0) * 100
+
+    pell = _sum_by_unit(gr_pell, [y for y in use if y in gr_pell], c["pell_type_col"], c["pell_bach"],
+                        {"pell_n": c["pell_cohort_col"], "pell_done": c["pell_done_col"]})
+    out = out.merge(pell, on="unitid", how="left")
+    rate = out["pell_done"] / out["pell_n"].where(out["pell_n"] > 0) * 100
+    out["pell_rate"] = rate.where(out["pell_n"] >= MIN_COHORT)
+    return out[["unitid", "grad_n", "grad_rate", "pell_n", "pell_rate"]], label
