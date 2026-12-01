@@ -1,0 +1,10 @@
+data/raw/*.csv
+data/raw/*.zip
+data/raw/*.sas7bdat
+data/raw/*/
+__pycache__/
+.venv/
+.DS_Store
+.ipynb_checkpoints/
+.superpowers/
+.pytest_cache/
