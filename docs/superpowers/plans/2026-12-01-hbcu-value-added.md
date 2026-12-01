@@ -137,7 +137,7 @@ def test_small_cohort_hbcu_kept_with_reason(scorecard_raw):
 - Produces: `pipeline.data.pool_grad(gr: dict[int, DataFrame], gr_pell: dict[int, DataFrame], years: int = 3) -> tuple[DataFrame, str]` returning columns `unitid, grad_n, grad_rate, pell_n, pell_rate`, plus the label `"YYYY–YYYY"` of the years used. `pell_rate` is NaN where `pell_n < MIN_COHORT`.
 
 Source codes. These are a best reading of the IPEDS layout. **Before writing code, check them against the data dictionary inside the downloaded zip** (Task 5, Step 5 can be run early), and fix the numbers in one `GR_CODES` dict at the top of `data.py`. The tests use the dict, not literals:
-- `GRYYYY.csv`: rows with `GRTYPE == 8` give the adjusted 6-year bachelor's cohort, `GRTYPE == 13` completers within 150%; count column `GRTOTLT`.
+- `GRYYYY.csv`: rows with `GRTYPE == 8` give the adjusted 6-year bachelor's cohort, `GRTYPE == 12` completers within 150% (13 is within 4 years — corrected after checking the GR2023 dictionary); count column `GRTOTLT`.
 - `GRYYYY_PELL_SSL.csv`: rows with `PSGRTYPE == 2` (bachelor's cohort); cohort `PGADJCT`, completers `PGCMBAC`.
 
 - [ ] **Step 1: Write failing tests:**
