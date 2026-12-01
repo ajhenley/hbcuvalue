@@ -22,6 +22,8 @@
 - No HBCU indicator in any model. WLS weighted by cohort N; coefficient tables use HC1 robust SEs.
 - Expected rate = 5-fold cross-validated prediction (`KFold(5, shuffle=True, random_state=42)`), clipped to [0, 100].
 - Labels, exact strings: `"clearly above"`, `"about as expected"`, `"clearly below"`. Firm label needs |gap| ≥ 2 SE **and** |gap| ≥ 3 points (`Z = 2`, `MIN_GAP_PTS = 3`).
+- Robust label (addendum item 1): the published `label` is firm only when the per-version label (`label_version`) is the same firm label in every version the school has a row for (per outcome) and, for schools with `sat_imputed`, also in every version under the older imputation without HBCU status (`impute_sat(df, use_hbcu=False)`). Otherwise "about as expected". `model.robust_labels(preds, preds_alt_sat)`.
+- Fair-gap margins of error (addendum item 2): 95% percentile bootstrap, 2,000 resamples, `numpy.random.default_rng(42)`, HBCUs and other schools resampled separately within each outcome's common set (same draws for every basis and weighting), CV predictions held fixed. Reflects which schools are in the data, not model-refit uncertainty.
 - Gap SE = sqrt(sampling_se² + prediction_se²), with sampling_se = 100·sqrt(p(1−p)/N), p = actual/100. No residual SD.
 - Colors: focus `#2a78d6`, reference `#eb6834`, peer `#a9b0ba`, ink `#1b2433`, ink-2 `#4f5b6b`, grid `#e6eaef`. Font Public Sans, bundled. Credit line "Built by Alton J. Henley".
 - Default school `Howard University`; `?school=` deep link.
@@ -55,7 +57,7 @@ hbcuvalue/
   tests/test_build.py
   tests/test_app_helpers.py
   tests/test_app_smoke.py   # streamlit.testing AppTest
-  data/processed/{institutions,predictions,model_summary,fit_stats,fair_gap}.csv
+  data/processed/{institutions,predictions,model_summary,fit_stats,fair_gap,contributions}.csv
   notebooks/value_added_analysis.ipynb
   static/style.css, static/fonts/*   # copied from R1
   .streamlit/config.toml             # copied from R1
@@ -64,11 +66,12 @@ hbcuvalue/
 
 Processed CSV schemas (the contract between pipeline and app):
 
-- `institutions.csv`, one row per Scorecard school that is in the universe **or** is an HBCU: `unitid, name, city, state, hbcu (bool), control ("Public"|"Private nonprofit"), in_universe (bool), excluded_reason (str or empty), pell_share, parttime_share, age25_share, sat, sat_imputed (bool), adm_rate, ugds, log_ugds, instr_per_fte, endow_per_fte, race_black, race_hisp, race_asian, race_aian, race_nhpi, race_2mor, race_nra, race_unkn, race_white, earnings_10yr, median_debt, repayment_rate, grad_n, grad_rate, pell_n, pell_rate, grad_years (e.g. "2022–2024")`. Shares are 0–1; rates 0–100.
-- `predictions.csv`: `unitid, version, outcome, expected, actual, gap, se, label, in_common_set (bool), expected_clipped (bool)`. `expected_clipped` is True when the raw CV prediction fell outside [0, 100]; such rows are always labelled "about as expected".
+- `institutions.csv`, one row per Scorecard school that is in the universe **or** is an HBCU: `unitid, name, city, state, hbcu (bool), control ("Public"|"Private nonprofit"), in_universe (bool), excluded_reason (str or empty), pell_share, parttime_share, age25_share, sat, sat_imputed (bool), adm_rate, ugds, log_ugds, instr_per_fte, endow_per_fte, race_black, race_hisp, race_asian, race_aian, race_nhpi, race_2mor, race_nra, race_unkn, race_white, earnings_10yr, median_debt, repayment_rate, repay_makeprog, repay_paidinfull, repay_noprog, repay_dfr, repay_fbr, repay_dlnq, repay_dflt, repay_discharge, grad_n, grad_rate, pell_n, pell_rate, grad_years (e.g. "2022–2024")`. Shares are 0–1; rates 0–100. The `repay_<status>` columns (addendum item 4) are the borrower-status shares two years into repayment for the same cohort as `repayment_rate` (`BBRR2_FED_UG_<STATUS>_SUPP`), in points; `repay_makeprog` equals `repayment_rate`. Small statuses are often suppressed (NaN), so the reported shares sum to 100 only where every status is reported; `meta.json` `repayment_statuses` lists `{key, status, column, label}` in display order for the statuses the release carries.
+- `predictions.csv`: `unitid, version, outcome, expected, actual, gap, se, label_version, label, in_common_set (bool), expected_clipped (bool)`. `label_version` is the per-version label; `label` is the robust label (see Global Constraints), identical across a school's version rows for an outcome. `expected_clipped` is True when the raw CV prediction fell outside [0, 100]; such rows are always labelled "about as expected".
 - `model_summary.csv`: `version, outcome, term, coef, se, p`.
 - `fit_stats.csv`: `version, outcome, n, r2, cv_r2, resid_sd`.
-- `fair_gap.csv`: `basis ("raw"|version key), outcome, weighting ("students"|"schools"), gap, n_hbcu, n_other`, computed on the common set.
+- `fair_gap.csv`: `basis ("raw"|version key), outcome, weighting ("students"|"schools"), gap, n_hbcu, n_other, ci_low, ci_high`, computed on the common set; `ci_low`/`ci_high` are the 95% bootstrap interval.
+- `contributions.csv` (addendum item 7): `unitid, outcome, term, contribution`, from the full-sample Students fit per outcome. `contribution = coef × (x_school − cohort-weighted mean of x over that model frame)`; a school's contributions plus `meta.json` `contribution_base[outcome]` (the weighted mean fitted value) equal its full-sample fitted value (not its CV `expected`). `contribution_version` in meta is `"students"`. Term names are the model predictors (`private` is not an `institutions.csv` column; it is `control == "Private nonprofit"`).
 
 ---
 

@@ -4,6 +4,56 @@
   "repayment_column": "BBRR2_FED_UG_MAKEPROG_SUPP",
   "repayment_coverage": 0.928,
   "repayment_note": "Share of undergraduate federal student loan borrowers making progress (outstanding balance below the original amount) two years after entering repayment; borrowers who entered repayment in AY2015-16 and AY2016-17, pooled, measured in 2017-18 and 2018-19. Suppressed for fewer than 30 borrowers.",
+  "repayment_statuses": [
+    {
+      "key": "repay_makeprog",
+      "status": "makeprog",
+      "column": "BBRR2_FED_UG_MAKEPROG_SUPP",
+      "label": "Making progress"
+    },
+    {
+      "key": "repay_paidinfull",
+      "status": "paidinfull",
+      "column": "BBRR2_FED_UG_PAIDINFULL_SUPP",
+      "label": "Paid in full"
+    },
+    {
+      "key": "repay_noprog",
+      "status": "noprog",
+      "column": "BBRR2_FED_UG_NOPROG_SUPP",
+      "label": "Not making progress"
+    },
+    {
+      "key": "repay_dfr",
+      "status": "dfr",
+      "column": "BBRR2_FED_UG_DFR_SUPP",
+      "label": "Deferment"
+    },
+    {
+      "key": "repay_fbr",
+      "status": "fbr",
+      "column": "BBRR2_FED_UG_FBR_SUPP",
+      "label": "Forbearance"
+    },
+    {
+      "key": "repay_dlnq",
+      "status": "dlnq",
+      "column": "BBRR2_FED_UG_DLNQ_SUPP",
+      "label": "Delinquent"
+    },
+    {
+      "key": "repay_dflt",
+      "status": "dflt",
+      "column": "BBRR2_FED_UG_DFLT_SUPP",
+      "label": "Default"
+    },
+    {
+      "key": "repay_discharge",
+      "status": "discharge",
+      "column": "BBRR2_FED_UG_DISCHARGE_SUPP",
+      "label": "Discharged"
+    }
+  ],
   "gr_files": [
     "gr2021_rv.csv",
     "gr2022_rv.csv",
@@ -49,5 +99,10 @@
         "n_other": 1370
       }
     ]
+  },
+  "contribution_version": "students",
+  "contribution_base": {
+    "overall": 65.118577,
+    "pell": 53.15435
   }
 }
