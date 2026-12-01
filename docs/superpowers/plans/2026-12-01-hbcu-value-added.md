@@ -65,7 +65,7 @@ hbcuvalue/
 Processed CSV schemas (the contract between pipeline and app):
 
 - `institutions.csv`, one row per Scorecard school that is in the universe **or** is an HBCU: `unitid, name, city, state, hbcu (bool), control ("Public"|"Private nonprofit"), in_universe (bool), excluded_reason (str or empty), pell_share, parttime_share, age25_share, sat, sat_imputed (bool), adm_rate, ugds, log_ugds, instr_per_fte, endow_per_fte, race_black, race_hisp, race_asian, race_aian, race_nhpi, race_2mor, race_nra, race_unkn, race_white, earnings_10yr, median_debt, repayment_rate, grad_n, grad_rate, pell_n, pell_rate, grad_years (e.g. "2022–2024")`. Shares are 0–1; rates 0–100.
-- `predictions.csv`: `unitid, version, outcome, expected, actual, gap, se, label, in_common_set (bool)`.
+- `predictions.csv`: `unitid, version, outcome, expected, actual, gap, se, label, in_common_set (bool), expected_clipped (bool)`. `expected_clipped` is True when the raw CV prediction fell outside [0, 100]; such rows are always labelled "about as expected".
 - `model_summary.csv`: `version, outcome, term, coef, se, p`.
 - `fit_stats.csv`: `version, outcome, n, r2, cv_r2, resid_sd`.
 - `fair_gap.csv`: `basis ("raw"|version key), outcome, weighting ("students"|"schools"), gap, n_hbcu, n_other`, computed on the common set.

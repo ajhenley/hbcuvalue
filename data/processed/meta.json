@@ -1,8 +1,9 @@
 {
   "grad_years": "2021–2023",
   "scorecard_file": "Most-Recent-Cohorts-Institution_11022026.csv",
-  "repayment_column": "BBRR2_FED_UG_MAKEPROG",
-  "repayment_coverage": 0.572,
+  "repayment_column": "BBRR2_FED_UG_MAKEPROG_SUPP",
+  "repayment_coverage": 0.928,
+  "repayment_note": "Share of undergraduate federal student loan borrowers making progress (outstanding balance below the original amount) two years after entering repayment; borrowers who entered repayment in AY2015-16 and AY2016-17, pooled, measured in 2017-18 and 2018-19. Suppressed for fewer than 30 borrowers.",
   "gr_files": [
     "gr2021_rv.csv",
     "gr2022_rv.csv",
@@ -11,5 +12,41 @@
     "gr2022_pell_ssl_rv.csv",
     "gr2023_pell_ssl.csv"
   ],
-  "built_at": "2026-12-01"
+  "built_at": "2026-12-01",
+  "sensitivity": {
+    "sat_impute_without_hbcu": [
+      {
+        "basis": "students",
+        "outcome": "overall",
+        "weighting": "students",
+        "gap": -5.54,
+        "n_hbcu": 78,
+        "n_other": 1411
+      },
+      {
+        "basis": "students",
+        "outcome": "overall",
+        "weighting": "schools",
+        "gap": -7.033,
+        "n_hbcu": 78,
+        "n_other": 1411
+      },
+      {
+        "basis": "students",
+        "outcome": "pell",
+        "weighting": "students",
+        "gap": -4.331,
+        "n_hbcu": 77,
+        "n_other": 1370
+      },
+      {
+        "basis": "students",
+        "outcome": "pell",
+        "weighting": "schools",
+        "gap": -5.579,
+        "n_hbcu": 77,
+        "n_other": 1370
+      }
+    ]
+  }
 }

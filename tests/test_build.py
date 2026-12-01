@@ -11,7 +11,7 @@ YEARS = [2022, 2023, 2024]
 N_SCHOOLS = 120
 HBCU_SMALL, HBCU_FORPROFIT, HBCU_NOGR = 9001, 9002, 9003   # out-of-universe HBCUs
 HBCU_IN = list(range(100, 110))                              # in-universe HBCUs
-REPAY = "BBRR2_FED_UG_MAKEPROG"
+REPAY = "BBRR2_FED_UG_MAKEPROG_SUPP"
 
 
 def _scorecard(rng) -> pd.DataFrame:
@@ -93,15 +93,20 @@ def test_build_institution_columns_and_units(raw):
     test_optional = inst[inst.unitid == 100].iloc[0]                # i == 0 -> SAT "NULL"
     assert test_optional.sat_imputed and np.isfinite(test_optional.sat)
     assert inst.repayment_rate.between(10, 60).all()                # 0-1 source -> points
+    pred = build(raw)["predictions"]
+    assert list(pred.columns) == ["unitid", "version", "outcome", "expected", "actual", "gap", "se",
+                                  "label", "in_common_set", "expected_clipped"]
 
 
 def test_choose_repayment_uses_first_candidate_with_coverage():
     from pipeline.build_data import choose_repayment
+    from pipeline.build_data import REPAYMENT_CANDIDATES
+    assert REPAYMENT_CANDIDATES[0] == "BBRR2_FED_UG_MAKEPROG_SUPP"     # coverage first
     sc = pd.DataFrame({"UNITID": [1, 2, 3, 4],
-                       "BBRR2_FED_UG_MAKEPROG": ["0.2", "PS", "PS", "0.3"],      # 50% in universe
-                       "BBRR2_FED_UG_MAKEPROG_SUPP": ["0.2", "0.1", "0.3", "0.4"]})
-    assert choose_repayment(sc, [1, 2, 3, 4]) == ("BBRR2_FED_UG_MAKEPROG", 0.5)
-    assert choose_repayment(sc, [1, 2, 3]) == ("BBRR2_FED_UG_MAKEPROG_SUPP", 1.0)
+                       "BBRR2_FED_UG_MAKEPROG_SUPP": ["0.2", "PS", "PS", "0.3"],  # 50% in universe
+                       "BBRR2_FED_UG_MAKEPROG": ["0.2", "0.1", "0.3", "0.4"]})
+    assert choose_repayment(sc, [1, 2, 3, 4]) == ("BBRR2_FED_UG_MAKEPROG_SUPP", 0.5)
+    assert choose_repayment(sc, [1, 2, 3]) == ("BBRR2_FED_UG_MAKEPROG", 1.0)
     assert choose_repayment(sc[["UNITID"]], [1, 2]) == (None, 0.0)
 
 
@@ -117,5 +122,10 @@ def test_main_writes_csvs_and_meta(raw, tmp_path_factory, capsys):
     assert meta["repayment_column"] == REPAY
     assert meta["gr_files"] == [f"GR{y}.csv" for y in YEARS] + [f"GR{y}_PELL_SSL.csv" for y in YEARS]
     assert len(meta["built_at"]) == 10
+    assert "making progress" in meta["repayment_note"]
+    sens = meta["sensitivity"]["sat_impute_without_hbcu"]
+    assert {(r["outcome"], r["weighting"]) for r in sens} == {
+        (o, w) for o in ("overall", "pell") for w in ("students", "schools")}
+    assert all(r["basis"] == "students" and np.isfinite(r["gap"]) for r in sens)
     printed = capsys.readouterr().out
     assert "Universe" in printed and "Tiny HBCU" in printed and "cv_r2" in printed

@@ -20,11 +20,25 @@ RAW = ROOT / "data" / "raw"
 PROCESSED = ROOT / "data" / "processed"
 
 # Ordered: the first column present with >= MIN_REPAYMENT_COVERAGE non-missing among universe
-# schools becomes `repayment_rate`. All are "share of undergraduate federal borrowers making
-# progress (balance below the original amount) two years into repayment"; the _SUPP variant is the
-# one shown on the Scorecard site (one cohort older, suppressed only for n < 30). RPY_3YR_RT_SUPP
-# is the discontinued cohort-based rate, kept as a last resort.
-REPAYMENT_CANDIDATES = ["BBRR2_FED_UG_MAKEPROG", "BBRR2_FED_UG_MAKEPROG_SUPP", "RPY_3YR_RT_SUPP"]
+# schools becomes `repayment_rate`. Coverage is preferred: the _SUPP variant (suppressed only for
+# n < 30) is the one shown on the Scorecard site and covers far more schools than the newer
+# unsuppressed cohort. RPY_3YR_RT_SUPP is the discontinued cohort-based rate, a last resort.
+# Cohorts are from the Scorecard data dictionary's Most_Recent_Inst_Cohort_Map (Nov 2026 release).
+REPAYMENT_CANDIDATES = ["BBRR2_FED_UG_MAKEPROG_SUPP", "BBRR2_FED_UG_MAKEPROG", "RPY_3YR_RT_SUPP"]
+REPAYMENT_NOTES = {
+    "BBRR2_FED_UG_MAKEPROG_SUPP": (
+        "Share of undergraduate federal student loan borrowers making progress (outstanding "
+        "balance below the original amount) two years after entering repayment; borrowers who "
+        "entered repayment in AY2015-16 and AY2016-17, pooled, measured in 2017-18 and 2018-19. "
+        "Suppressed for fewer than 30 borrowers."),
+    "BBRR2_FED_UG_MAKEPROG": (
+        "Share of undergraduate federal student loan borrowers making progress (outstanding "
+        "balance below the original amount) two years after entering repayment; borrowers who "
+        "entered repayment in AY2016-17 and AY2017-18, pooled, measured in 2018-19 and 2019-20."),
+    "RPY_3YR_RT_SUPP": (
+        "Discontinued cohort-based 3-year repayment rate (share not in default and with a "
+        "declining balance), suppressed for n < 30."),
+}
 MIN_REPAYMENT_COVERAGE = 0.5
 GR_YEARS = 3
 
@@ -61,6 +75,16 @@ def choose_repayment(sc: pd.DataFrame, universe_ids) -> tuple[str | None, float]
     return None, 0.0
 
 
+def sat_sensitivity(df: pd.DataFrame) -> list[dict]:
+    """Students-version fair gaps if SAT were imputed without the HBCU input (the pre-ruling-K
+    imputation), kept so the methods tab can show how much that choice matters."""
+    alt = impute_sat(df, use_hbcu=False)
+    fg = fair_gap(alt, predict_all(alt)[0])
+    rows = fg[fg["basis"] == "students"]
+    return [{k: (round(v, 3) if isinstance(v, float) else v) for k, v in r.items()}
+            for r in rows.to_dict("records")]
+
+
 def _build(raw: Path) -> tuple[dict[str, pd.DataFrame], dict]:
     raw = Path(raw)
     sc_file = scorecard_path(raw)
@@ -82,9 +106,10 @@ def _build(raw: Path) -> tuple[dict[str, pd.DataFrame], dict]:
     repay_col, coverage = choose_repayment(sc, df.loc[df["in_universe"], "unitid"])
     repay = scorecard_features(sc, repayment_col=repay_col)[["unitid", "repayment_rate"]]
     df = df.merge(repay, on="unitid", how="left")
-    df = impute_sat(df)
     df["grad_years"] = grad_years
 
+    sensitivity = sat_sensitivity(df)
+    df = impute_sat(df)
     predictions, model_summary, fit_stats = predict_all(df)
     frames = {
         "institutions": df[INSTITUTION_COLS],
@@ -98,9 +123,11 @@ def _build(raw: Path) -> tuple[dict[str, pd.DataFrame], dict]:
         "scorecard_file": sc_file.name,
         "repayment_column": repay_col,
         "repayment_coverage": round(coverage, 3),
+        "repayment_note": REPAYMENT_NOTES.get(repay_col) if repay_col else None,
         "gr_files": [gr_paths[y].name for y in use] + [pell_paths[y].name for y in use
                                                         if y in pell_paths],
         "built_at": dt.date.today().isoformat(),
+        "sensitivity": {"sat_impute_without_hbcu": sensitivity},
     }
     return frames, meta
 
@@ -134,6 +161,14 @@ def summary(frames: dict[str, pd.DataFrame], meta: dict) -> str:
     lines += [f"  {r.unitid}  {r['name']}" for _, r in no_pred.iterrows()]
     lines.append(f"SAT imputed: HBCUs {uni.loc[uni['hbcu'], 'sat_imputed'].mean():.0%}, "
                  f"all universe schools {uni['sat_imputed'].mean():.0%}")
+    clipped = pred[pred["expected_clipped"]]
+    clipped_hb = clipped[clipped["unitid"].isin(hb["unitid"])]
+    lines.append(f"Clipped predictions (forced 'about as expected'): {len(clipped)} rows, "
+                 f"{clipped['unitid'].nunique()} schools; HBCUs: {clipped_hb['unitid'].nunique()} "
+                 f"({', '.join(hb.set_index('unitid').loc[clipped_hb['unitid'].unique(), 'name'])})")
+    sens = pd.DataFrame(meta["sensitivity"]["sat_impute_without_hbcu"])
+    lines.append("Sensitivity, students-version gap with SAT imputed WITHOUT hbcu input:")
+    lines.append(sens.to_string(index=False, float_format=lambda v: f"{v:.2f}"))
     lines.append("Fit stats:")
     lines.append(stats.to_string(index=False, float_format=lambda v: f"{v:.3f}"))
     return "\n".join(lines)

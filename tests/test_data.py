@@ -155,3 +155,16 @@ def test_repayment_column_is_a_parameter_in_points(scorecard_raw):
     assert f.loc[HBCU_ID, "repayment_rate"] == pytest.approx(25.0)
     assert np.isnan(f.loc[SUPPRESSED_ID, "repayment_rate"])
     assert scorecard_features(sc)["repayment_rate"].isna().all()   # no column chosen -> NaN
+
+
+def test_four_year_not_mainly_bachelors_reasons(scorecard_raw):
+    f = with_grad(scorecard_features(scorecard_raw), n=100)
+    f.loc[f.unitid == PRIVATE_ID, ["preddeg", "hbcu"]] = [2, True]   # ICLEVEL 1, mostly associate's
+    f.loc[f.unitid == NOENDOW_ID, ["preddeg", "hbcu"]] = [4, True]   # ICLEVEL 1, mostly graduate
+    f.loc[f.unitid == TWOYEAR_ID, "hbcu"] = True                     # ICLEVEL 2
+    f.loc[f.unitid == SUPPRESSED_ID, ["preddeg", "hbcu"]] = [1, True]  # ICLEVEL 1, certificates
+    u = apply_universe(f).set_index("unitid")
+    assert u.loc[PRIVATE_ID, "excluded_reason"] == "mainly awards associate's degrees (IPEDS)"
+    assert u.loc[NOENDOW_ID, "excluded_reason"] == "mainly awards graduate degrees (IPEDS)"
+    assert u.loc[TWOYEAR_ID, "excluded_reason"] == "not a 4-year bachelor's institution"
+    assert u.loc[SUPPRESSED_ID, "excluded_reason"] == "mainly awards certificates (IPEDS)"

@@ -129,3 +129,31 @@ def test_fit_rejects_zero_variance_predictor(universe_df):
     mf["private"] = 1.0
     with pytest.raises(ValueError, match="private"):
         fit(mf, VERSIONS["students"])
+
+
+def test_impute_uses_hbcu_when_present(universe_df):
+    df = universe_df.copy()
+    df.loc[df.hbcu, "sat"] -= 150                       # HBCUs report lower SAT at the same inputs
+    df.loc[[0, 50], "sat"] = np.nan                     # one HBCU, one non-HBCU test-optional
+    with_hbcu = impute_sat(df)
+    without = impute_sat(df, use_hbcu=False)
+    assert with_hbcu.loc[0, "sat"] < without.loc[0, "sat"] - 50
+    assert with_hbcu.loc[50, "sat"] > with_hbcu.loc[0, "sat"]
+
+
+def test_impute_works_without_hbcu_column(universe_df):
+    df = universe_df.drop(columns="hbcu"); df.loc[0, "sat"] = np.nan
+    out = impute_sat(df)
+    assert out.loc[0, "sat_imputed"] and np.isfinite(out.loc[0, "sat"])
+
+
+def test_clipped_prediction_flagged_and_never_firm(universe_df):
+    df = impute_sat(_test_optional(universe_df))
+    df.loc[15, "sat"] = 4000.0                          # absurd SAT -> raw prediction far above 100
+    preds, _, _ = predict_all(df)
+    uid = df.loc[15, "unitid"]
+    row = preds.query("unitid==@uid and version=='students' and outcome=='overall'").iloc[0]
+    assert row.expected_clipped and row.expected == 100
+    assert row.label == "about as expected"
+    assert preds.expected_clipped.dtype == bool
+    assert not preds.query("expected > 0 and expected < 100").expected_clipped.any()

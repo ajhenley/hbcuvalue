@@ -22,14 +22,20 @@ LABELS = ("clearly above", "about as expected", "clearly below")
 _SAT_INPUTS = ["pell_share", "parttime_share", "age25_share", "adm_rate", "log_ugds", "private"]
 
 
-def impute_sat(df: pd.DataFrame) -> pd.DataFrame:
-    """Fill missing SAT from an OLS on student-mix inputs; flag filled rows in `sat_imputed`."""
+def impute_sat(df: pd.DataFrame, use_hbcu: bool = True) -> pd.DataFrame:
+    """Fill missing SAT from an OLS on student-mix inputs; flag filled rows in `sat_imputed`.
+
+    When `use_hbcu` and an `hbcu` column is present, HBCU status is an input to this imputation
+    only (HBCUs report lower SAT than non-HBCUs with the same student mix; leaving it out would
+    overstate their imputed SAT). It is never a predictor in the outcome models.
+    """
     out = df.copy()
     missing = out["sat"].isna()
     out["sat_imputed"] = missing
-    x = out[_SAT_INPUTS].astype(float)
+    inputs = _SAT_INPUTS + (["hbcu"] if use_hbcu and "hbcu" in out.columns else [])
+    x = out[inputs].astype(float)
     fit = out["in_universe"].astype(bool) & ~missing & x.notna().all(axis=1)
-    if fit.sum() <= len(_SAT_INPUTS) + 1:
+    if fit.sum() <= len(inputs) + 1:
         raise ValueError(f"Too few rows to fit the SAT imputation: {int(fit.sum())}")
     A = np.column_stack([np.ones(fit.sum()), x[fit].to_numpy()])
     beta, *_ = np.linalg.lstsq(A, out.loc[fit, "sat"].astype(float).to_numpy(), rcond=None)
@@ -65,16 +71,21 @@ def fit(mf: pd.DataFrame, predictors: list[str]):
 
 
 def cv_predict(mf: pd.DataFrame, predictors: list[str], k: int = 5, seed: int = 42) -> pd.DataFrame:
-    """Out-of-fold predictions: each row is predicted by a model fit without its fold."""
-    expected = np.full(len(mf), np.nan)
+    """Out-of-fold predictions: each row is predicted by a model fit without its fold.
+
+    `expected` is clipped to [0, 100]; `expected_clipped` marks rows whose raw prediction fell
+    outside that range (an extrapolation, so the gap is not trustworthy).
+    """
+    raw = np.full(len(mf), np.nan)
     pred_se = np.full(len(mf), np.nan)
     for train, test in KFold(k, shuffle=True, random_state=seed).split(mf):
         res = fit(mf.iloc[train], predictors)
         pr = res.get_prediction(_design(mf.iloc[test], predictors))
-        expected[test] = pr.predicted_mean
+        raw[test] = pr.predicted_mean
         pred_se[test] = pr.se_mean
     return pd.DataFrame({"unitid": mf["unitid"].to_numpy(),
-                         "expected": np.clip(expected, 0, 100), "pred_se": pred_se})
+                         "expected": np.clip(raw, 0, 100), "pred_se": pred_se,
+                         "expected_clipped": (raw < 0) | (raw > 100)})
 
 
 def gap_se(actual: pd.Series, n: pd.Series, pred_se: pd.Series) -> pd.Series:
@@ -108,7 +119,7 @@ def _predict_one(df: pd.DataFrame, version: str, outcome: str):
     pred = cv.assign(version=version, outcome=outcome, actual=mf["y"].to_numpy())
     pred["gap"] = pred["actual"] - pred["expected"]
     pred["se"] = gap_se(pred["actual"], mf["w"], pred["pred_se"])
-    pred["label"] = label(pred["gap"], pred["se"])
+    pred["label"] = label(pred["gap"], pred["se"]).where(~pred["expected_clipped"], LABELS[1])
     summary = pd.DataFrame({"version": version, "outcome": outcome, "term": full.params.index,
                             "coef": full.params.to_numpy(), "se": full.bse.to_numpy(),
                             "p": full.pvalues.to_numpy()})
@@ -133,7 +144,7 @@ def predict_all(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFr
     pred = pred.join(counts, on=["outcome", "unitid"])
     pred["in_common_set"] = pred.pop("n_versions") == len(VERSIONS)
     cols = ["unitid", "version", "outcome", "expected", "actual", "gap", "se", "label",
-            "in_common_set"]
+            "in_common_set", "expected_clipped"]
     return pred[cols], pd.concat(summaries, ignore_index=True), pd.DataFrame(stats)
 
 
