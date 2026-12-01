@@ -146,3 +146,13 @@ Same pattern as the R1 project: drop newer files into `data/raw/` and run `pytho
 
 - A modeled earnings value-added, with the same predictors plus local wage levels.
 - Two-year HBCUs with a completion-or-transfer outcome.
+
+## Addendum (2026-12-01): critique pass, approved by Alton ("fix all")
+
+1. **Robust labels.** A firm label ("clearly above" / "clearly below") now requires the per-version rule (≥2 SE and ≥3 points, not clipped) to hold **in the same direction in every model version the school appears in**, and, for schools whose SAT was imputed, also under the older imputation without HBCU status. Otherwise "about as expected". Per-version labels stay available in the scorecard's numbers. Why: the per-version SE ignores model error, and 60% of HBCUs labeled "clearly below" had imputed SAT; a label that survives every specification is defensible, one that doesn't is not.
+2. **Margins of error** on every fair-comparison gap: 95% percentile bootstrap over schools (resampling HBCUs and other schools separately within the common set; 2,000 resamples, seed 42), holding the cross-validated predictions fixed. The methods text says the interval reflects which schools are in the data, not model-refit uncertainty.
+3. **Race-adjusted result as a second headline** on the fair-comparison tab.
+4. **Repayment in context:** the full borrower-status breakdown two years into repayment (making progress, paid in full, not making progress, deferment, forbearance, delinquent, default, discharged — whichever the Scorecard release carries), for the school, the HBCU median and similar-expected schools.
+5. **Methods tab** behind expanders, with readable term names.
+6. **Tab 1 renamed** "Expected vs. actual".
+7. **Scorecard "why"**: what moves the school's expected rate — each predictor's contribution (coefficient × difference from the universe average, full-sample Students fit), largest first.
