@@ -47,3 +47,41 @@ def with_grad(df, n):
     df["grad_n"] = n
     df["grad_rate"] = 50
     return df
+
+
+@pytest.fixture
+def universe_df():
+    """~120 synthetic in-universe schools; rates are a known linear function of predictors + noise."""
+    from pipeline.data import RACE_COLS
+    rng = np.random.default_rng(7)
+    n = 120
+    df = pd.DataFrame({
+        "unitid": np.arange(1000, 1000 + n),
+        "hbcu": [True] * 10 + [False] * (n - 10),
+        "in_universe": True,
+        "pell_share": rng.uniform(0.1, 0.8, n),
+        "parttime_share": rng.uniform(0.0, 0.4, n),
+        "age25_share": rng.uniform(0.0, 0.4, n),
+        "sat": rng.uniform(900, 1400, n),
+        "adm_rate": rng.uniform(0.2, 1.0, n),
+        "log_ugds": rng.uniform(6.5, 9.5, n),
+        "private": rng.integers(0, 2, n),
+        "instr_per_fte": rng.uniform(5000, 25000, n),
+        "endow_per_fte": rng.uniform(0, 100000, n),
+    })
+    shares = rng.dirichlet(np.ones(len(RACE_COLS)), n)
+    for i, c in enumerate(RACE_COLS):
+        df[c] = shares[:, i]
+
+    def lin(noise):
+        y = (30 + 0.05 * (df.sat - 1000) - 30 * df.pell_share - 25 * df.parttime_share
+             - 20 * df.age25_share - 8 * df.adm_rate + 2 * df.log_ugds + 5 * df.private
+             + rng.normal(0, noise, n))
+        return y.clip(0, 100)
+
+    df["grad_rate"] = lin(2.0)
+    df["pell_rate"] = lin(2.5) - 3
+    df["pell_rate"] = df["pell_rate"].clip(0, 100)
+    df["grad_n"] = rng.integers(30, 2000, n)
+    df["pell_n"] = rng.integers(30, 1000, n)
+    return df
