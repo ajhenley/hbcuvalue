@@ -42,12 +42,25 @@ def test_fair_sentence_widens():
     assert s.endswith("After accounting for who enrolls, the gap widens to 5 points.")
 
 
-def test_hover_and_table_show_dash_for_nan():
+def test_hover_dash_and_table_numeric_for_nan():
     nan = float("nan")
     df = pd.DataFrame({"name": ["A"], "expected": [nan], "actual": [nan], "gap": [nan],
                        "label": ["about as expected"], "expected_clipped": [False], "n": [nan]})
     h = hover_html(df)[0]
     assert "nan" not in h and "Expected: —" in h and "Gap: —" in h
     t = table_frame(df.assign(hbcu=True))
-    assert t.loc[0, "Expected"] == "—" and t.loc[0, "Gap"] == "—" and t.loc[0, "Cohort size"] == "—"
+    for c in ["Expected", "Actual", "Gap", "Cohort size"]:
+        assert pd.api.types.is_float_dtype(t[c]) and pd.isna(t.loc[0, c])
     assert t.loc[0, "Note"] == ""
+
+
+def test_clipped_rows_are_marked():
+    df = pd.DataFrame({"name": ["A", "B"], "expected": [100.0, 50.0], "actual": [90.0, 50.0],
+                       "gap": [-10.0, 0.0], "label": ["about as expected"] * 2,
+                       "expected_clipped": [True, False], "n": [100, 200], "hbcu": [True, True]})
+    h = hover_html(df)
+    assert "capped at 0–100" in h[0] and "capped" not in h[1]
+    t = table_frame(df).set_index("School")
+    assert t.loc["A", "Note"] == "capped at 0–100" and t.loc["B", "Note"] == ""
+    t = table_frame(df)
+    assert list(t["Gap"]) == [0.0, -10.0]  # sorted by gap, numeric

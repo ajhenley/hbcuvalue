@@ -133,7 +133,7 @@ with tab_odds:
     fig.add_trace(go.Scatter(
         x=[0, 100], y=[0, 100], mode="lines", name="As expected", hoverinfo="skip",
         line=dict(color=REFERENCE, dash="dash", width=1.5)))
-    fig.add_annotation(x=20, y=20, text="As expected", showarrow=False, xanchor="left", xshift=8, yshift=-12,
+    fig.add_annotation(x=4, y=4, text="As expected", showarrow=False, xanchor="left", xshift=6, yshift=-12,
                        font=dict(color=REFERENCE, size=11))
     base_layout(fig, height=520)
     fig.update_xaxes(title=f"Expected graduation rate, {out_label.lower()} (%)", range=[0, 100])
@@ -158,7 +158,12 @@ with tab_odds:
     tbl = table_frame(sel)
     if not tbl["Note"].any():
         tbl = tbl.drop(columns="Note")
-    st.dataframe(tbl, hide_index=True, use_container_width=True)
+    cfg = {"Expected": st.column_config.NumberColumn(format="%.1f%%"),
+           "Actual": st.column_config.NumberColumn(format="%.1f%%"),
+           "Gap": st.column_config.NumberColumn(format="%+.1f pts"),
+           "Cohort size": st.column_config.NumberColumn(format="%d"),
+           "Note": st.column_config.TextColumn(width="medium")}
+    st.dataframe(tbl, hide_index=True, use_container_width=True, column_config=cfg)
 
 # Tab 2: the fair comparison
 with tab_fair:

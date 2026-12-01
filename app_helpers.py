@@ -78,13 +78,13 @@ def hover_html(df):
 
 
 def table_frame(sel):
-    """Display table of HBCUs, already sorted by gap and pre-formatted so NaN reads as a dash."""
+    """Display table of HBCUs, already sorted by gap and numeric so columns sort properly (NaN shows blank)."""
     t = sel[sel["hbcu"]].sort_values("gap", ascending=False)
     return pd.DataFrame({
         "School": t["name"].values,
-        "Expected": [_pct1(x) for x in t["expected"]],
-        "Actual": [_pct1(x) for x in t["actual"]],
-        "Gap": [fmt_gap(x) for x in t["gap"]],
+        "Expected": t["expected"].astype(float).values,
+        "Actual": t["actual"].astype(float).values,
+        "Gap": t["gap"].astype(float).values,
         "Label": t["label"].values,
-        "Cohort size": ["—" if _isnan(x) else f"{x:,.0f}" for x in t["n"]],
+        "Cohort size": t["n"].astype(float).values,
         "Note": [CLIP_NOTE if c else "" for c in t["expected_clipped"]]})
