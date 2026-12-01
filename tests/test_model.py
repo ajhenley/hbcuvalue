@@ -157,3 +157,25 @@ def test_clipped_prediction_flagged_and_never_firm(universe_df):
     assert row.label == "about as expected"
     assert preds.expected_clipped.dtype == bool
     assert not preds.query("expected > 0 and expected < 100").expected_clipped.any()
+
+
+def test_fair_gap_students_weighted_matches_hand_computation(universe_df):
+    df = impute_sat(_test_optional(universe_df))
+    preds, _, _ = predict_all(df)
+    fg = fair_gap(df, preds).set_index(["basis", "outcome", "weighting"])
+    for outcome, n_col in (("overall", "grad_n"), ("pell", "pell_n")):
+        c = preds.query("version=='students' and outcome==@outcome and in_common_set").merge(
+            df[["unitid", "hbcu", n_col]], on="unitid")
+        h, o = c[c.hbcu], c[~c.hbcu]
+        want = np.average(h.gap, weights=h[n_col]) - np.average(o.gap, weights=o[n_col])
+        row = fg.loc[("students", outcome, "students")]
+        assert row.gap == pytest.approx(want)
+        assert row.n_hbcu == len(h) == 10 and row.n_other == len(o)
+
+
+def test_hbcu_never_a_model_term(universe_df):
+    df = impute_sat(_test_optional(universe_df))
+    assert "hbcu" in df.columns
+    _, summary, _ = predict_all(df)
+    assert not summary.term.str.contains("hbcu", case=False).any()
+    assert {"students", "resources", "race"} == set(summary.version)

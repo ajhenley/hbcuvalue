@@ -166,6 +166,15 @@ def test_validation_skipped_without_drvgr(raw, tmp_path_factory, capsys):
     assert "validation skipped" in capsys.readouterr().out.lower()
 
 
+def test_stale_validation_removed_without_drvgr(raw, tmp_path_factory, capsys):
+    from pipeline.build_data import main
+    out = tmp_path_factory.mktemp("processed")
+    (out / "validation.csv").write_text("unitid,name,our_rate,ipeds_gba6rtt,diff\n1,Old,1,1,0\n")
+    main(raw=raw, out=out)
+    assert not (out / "validation.csv").exists()
+    assert "removed stale" in capsys.readouterr().out.lower()
+
+
 def test_summary_counts_failed_imputation_and_missing_predictions(raw, capsys):
     from pipeline.build_data import main
     main(raw=raw, out=raw / "out")

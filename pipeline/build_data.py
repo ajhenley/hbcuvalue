@@ -250,6 +250,10 @@ def main(raw: Path = RAW, out: Path = PROCESSED) -> None:
     v = validation_table(raw, frames["institutions"], meta["grad_years"])
     if v is None:
         print(f"Validation skipped: no DRVGR{year}.csv in {raw} (run pipeline/download.py).")
+        stale = out / "validation.csv"
+        if stale.exists():  # from an earlier build; it would no longer match these rates
+            stale.unlink()
+            print(f"Removed stale {stale.name}.")
     else:
         v.to_csv(out / "validation.csv", index=False)
         print(validation_summary(v, year))
