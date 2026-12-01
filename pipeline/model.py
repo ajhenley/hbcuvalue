@@ -23,10 +23,13 @@ def impute_sat(df: pd.DataFrame) -> pd.DataFrame:
     out["sat_imputed"] = missing
     x = out[_SAT_INPUTS].astype(float)
     fit = out["in_universe"].astype(bool) & ~missing & x.notna().all(axis=1)
+    if fit.sum() <= len(_SAT_INPUTS) + 1:
+        raise ValueError(f"Too few rows to fit the SAT imputation: {int(fit.sum())}")
     A = np.column_stack([np.ones(fit.sum()), x[fit].to_numpy()])
     beta, *_ = np.linalg.lstsq(A, out.loc[fit, "sat"].astype(float).to_numpy(), rcond=None)
     target = missing & x.notna().all(axis=1)
-    out.loc[target, "sat"] = np.column_stack([np.ones(target.sum()), x[target].to_numpy()]) @ beta
+    pred = np.column_stack([np.ones(target.sum()), x[target].to_numpy()]) @ beta
+    out.loc[target, "sat"] = np.clip(pred, 400, 1600)
     return out
 
 

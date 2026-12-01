@@ -43,3 +43,34 @@ def test_model_frame_shape_and_pell_nan(universe_df):
     assert list(mf.columns[:3]) == ["unitid", "y", "w"]
     assert df.loc[2, "unitid"] not in set(mf.unitid)
     assert all(str(t) == "float64" for t in mf.drop(columns="unitid").dtypes)
+
+
+def test_weight_and_outcome_columns(universe_df):
+    df = impute_sat(universe_df)
+    for outcome, (y, w) in {"overall": ("grad_rate", "grad_n"), "pell": ("pell_rate", "pell_n")}.items():
+        mf = model_frame(df, "students", outcome).set_index("unitid")
+        src = df.set_index("unitid").loc[mf.index]
+        assert (mf.y == src[y]).all() and (mf.w == src[w]).all()
+
+
+def test_model_frame_excludes_out_of_universe(universe_df):
+    df = impute_sat(universe_df); df.loc[4, "in_universe"] = False
+    assert df.loc[4, "unitid"] not in set(model_frame(df, "students", "overall").unitid)
+
+
+def test_impute_fit_ignores_out_of_universe(universe_df):
+    df = universe_df.copy(); df.loc[0, "sat"] = np.nan
+    df.loc[[10, 11, 12], "in_universe"] = False
+    base = impute_sat(df).loc[0, "sat"]
+    df.loc[[10, 11, 12], "sat"] = [5000.0, 10.0, 9000.0]
+    assert impute_sat(df).loc[0, "sat"] == base
+
+
+def test_impute_clips_and_requires_enough_rows(universe_df):
+    import pytest
+    df = universe_df.copy(); df.loc[0, "sat"] = np.nan; df.loc[0, "pell_share"] = 1e6
+    assert 400 <= impute_sat(df).loc[0, "sat"] <= 1600
+    df["in_universe"] = False
+    df.loc[:5, "in_universe"] = True
+    with pytest.raises(ValueError):
+        impute_sat(df)
