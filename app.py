@@ -2,17 +2,18 @@
 # streamlit run app.py   (data comes from pipeline/build_data.py)
 
 import json
+import re
 from pathlib import Path
 
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-import re
-
-from app_helpers import (CLIP_NOTE, LABELS, OUTCOME_LABELS, VERSION_LABELS, enrolls_rows, fair_sentence, fmt_gap,
-                         fmt_money, fmt_rate, hbcu_gaps_listing, hover_html, sat_shares, similar_expected,
-                         table_frame, validation_summary)
+from app_helpers import (CLIP_NOTE, LABELS, OUTCOME_LABELS, VERSION_LABELS, cohort_text, display_names,
+                         enrolls_rows, entry_years, fair_sentence, fmt_gap, fmt_money, fmt_rate,
+                         hbcu_gaps_listing, hover_html, meter_ratio, numbers_frame, repayment_sentence,
+                         sat_sensitivity_sentence, sat_shares, sat_shortfall_clause, sign_disagreement,
+                         similar_expected, table_frame, validation_text)
 
 ROOT = Path(__file__).parent
 DATA = ROOT / "data" / "processed"
@@ -46,8 +47,10 @@ def load():
 
 
 inst, pred, fair, summary, fit, meta = load()
+inst["display"] = display_names(inst)  # unique: "Lincoln University (PA)"
 hbcu = inst[inst["hbcu"]].copy()
 GRAD_YEARS = meta["grad_years"]
+COHORTS = cohort_text(GRAD_YEARS)  # "IPEDS graduation-rate surveys 2021–2023 (students who entered ...)"
 
 
 def base_layout(fig, height=440, **kw):
@@ -67,11 +70,11 @@ def section(title, text=None):
                 unsafe_allow_html=True)
 
 
-def meter(label, value_html, pct, note):
+def meter(label, value_html, pct, note, zero_expected=False):
     pct = 0 if pd.isna(pct) else pct
     scale = max(1.5, min(pct, 2.0))
     width = min(pct / scale, 1) * 100
-    tick = 100 / scale
+    tick = 0 if zero_expected else 100 / scale  # orange mark = expected rate
     cls = "fill met" if pct >= 1 else "fill"
     return (f"<div><div class='meter-label'>{label}</div><div class='meter-value'>{value_html}</div>"
             f"<div class='track'><div class='{cls}' style='width:{width:.1f}%'></div>"
@@ -82,16 +85,20 @@ def meter(label, value_html, pct, note):
 # Sidebar
 with st.sidebar:
     st.markdown("<div class='brand'>HBCU Value-Added</div>"
-                f"<div class='brand-sub'>Federal data, graduating cohorts {GRAD_YEARS}</div>",
-                unsafe_allow_html=True)
-    names = hbcu.sort_values("name")["name"].tolist()
+                f"<div class='brand-sub'>Federal data, students who entered in fall {entry_years(GRAD_YEARS)}"
+                "</div>", unsafe_allow_html=True)
+    # Picker and ?school= use the unique display name; the school itself is looked up by unitid.
+    ids = dict(zip(hbcu["display"], hbcu["unitid"]))
+    names = sorted(ids)
     # ?school= so links can point at a school
     wanted = st.query_params.get("school", DEFAULT_SCHOOL)
     default = names.index(wanted) if wanted in names else (
         names.index(DEFAULT_SCHOOL) if DEFAULT_SCHOOL in names else 0)
+    if wanted not in names:
+        st.info(f"School not found; showing {names[default]}.")
     pick = st.selectbox("Choose an HBCU", names, index=default)
     st.query_params["school"] = pick
-    me = hbcu[hbcu["name"] == pick].iloc[0]
+    me = hbcu[hbcu["unitid"] == ids[pick]].iloc[0]
     version = st.radio("Model version", list(VERSION_LABELS), key="version",
                        format_func=VERSION_LABELS.get)
     outcome = st.radio("Graduation rate", list(OUTCOME_LABELS), key="outcome",
@@ -100,14 +107,15 @@ with st.sidebar:
         "<p class='side-note'>The <b>expected rate</b> is what a school with similar students "
         "would be predicted to graduate. The <b>gap</b> is the actual rate minus that. It describes a "
         "result; it does not say why.</p>"
-        f"<p class='side-note'>Rates are six-year bachelor's graduation rates, pooled over cohorts {GRAD_YEARS}.</p>"
+        f"<p class='side-note'>Rates are six-year bachelor's graduation rates, pooled over {COHORTS}.</p>"
         "<p class='side-note'>Sources: IPEDS Graduation Rates and the U.S. Department of Education "
         "College Scorecard.</p>"
         "<div class='credit'>Built by <b>Alton J. Henley</b></div>", unsafe_allow_html=True)
 
 out_label = OUTCOME_LABELS[outcome]
 sel = pred[(pred["version"] == version) & (pred["outcome"] == outcome)].merge(
-    inst[["unitid", "name", "hbcu", "grad_n", "pell_n"]], on="unitid", how="left")
+    inst[["unitid", "display", "hbcu", "grad_n", "pell_n"]].rename(columns={"display": "name"}),
+    on="unitid", how="left")
 sel["n"] = sel["pell_n"] if outcome == "pell" else sel["grad_n"]
 sel["hbcu"] = sel["hbcu"].fillna(False).astype(bool)
 
@@ -195,6 +203,12 @@ with tab_fair:
         st.markdown(f"**{fair_sentence(fg['raw'], fg[version], outcome, version)}**")
         row = fair[(fair["basis"] == "raw") & (fair["weighting"] == "students") & (fair["outcome"] == outcome)].iloc[0]
         st.caption(f"{int(row['n_hbcu'])} HBCUs and {int(row['n_other'])} other schools with data for every model version.")
+        sens = sat_sensitivity_sentence(meta.get("sensitivity", {}).get("sat_impute_without_hbcu"), fair, outcome)
+        if sens:
+            st.caption(sens + " See Data & methods.")
+        flip = sign_disagreement(fair, version, outcome)
+        if flip:
+            st.caption(flip)
     else:
         st.info("No comparison is available for this selection.")
     st.plotly_chart(fig, use_container_width=True, config=CHART_CONFIG)
@@ -220,9 +234,10 @@ def _meter_for(me, pr, oc):
         return meter(title, "—", None, "Cohort under 30 or not reported")
     if pr is None or pd.isna(pr["expected"]):
         return meter(title, fmt_rate(actual), None, "No expected rate for this model version")
-    pct = actual / pr["expected"] if pr["expected"] > 0 else 0
+    pct = meter_ratio(actual, pr["expected"])
     note = f"{fmt_gap(pr['gap'])}, {pr['label']}" + (f" ({CLIP_NOTE})" if pr["expected_clipped"] else "")
-    return meter(title, f"{fmt_rate(actual)}<small>vs {fmt_rate(pr['expected'])} expected</small>", pct, note)
+    return meter(title, f"{fmt_rate(actual)}<small>vs {fmt_rate(pr['expected'])} expected</small>", pct, note,
+                 zero_expected=pr["expected"] <= 0)
 
 
 def render_scorecard():
@@ -231,7 +246,7 @@ def render_scorecard():
     st.markdown(
         f"<div class='hero'><div class='hero-kicker'>{me['control']} HBCU, model: {VERSION_LABELS[version]}</div>"
         f"<h1>{pick}</h1><div class='hero-sub'>{me['city']}, {me['state']}. Six-year bachelor's graduation "
-        f"rates, cohorts {GRAD_YEARS}. The orange mark is the expected rate.</div>"
+        f"rates, {COHORTS}. The orange mark is the expected rate.</div>"
         f"<div class='hero-grid'>{_meter_for(me, get('overall'), 'overall')}"
         f"{_meter_for(me, get('pell'), 'pell')}<div></div></div></div>", unsafe_allow_html=True)
     if get("overall") is None:
@@ -271,36 +286,46 @@ def render_scorecard():
                 + "".join(rows) + "</tbody></table></div>", unsafe_allow_html=True)
 
     with st.expander("See the numbers"):
-        vals = me.drop(labels=["hbcu", "in_universe"], errors="ignore")
-        _plain(pd.DataFrame({"Field": vals.index, "Value": ["—" if pd.isna(v) else str(v) for v in vals.values]}))
+        _plain(numbers_frame(me.drop(labels="display")))
         mine_all = pred[pred["unitid"] == me.unitid][["version", "outcome", "expected", "actual", "gap", "se",
                                                        "label", "expected_clipped"]]
         if mine_all.empty:
             st.caption("No predictions for this school in any model version.")
         else:
-            _plain(mine_all)
+            rate = st.column_config.NumberColumn(format="%.1f%%")
+            pts = st.column_config.NumberColumn(format="%.1f pts")
+            signed = st.column_config.NumberColumn(format="%+.1f pts")
+            _plain(mine_all.assign(version=mine_all["version"].map(VERSION_LABELS),
+                                   outcome=mine_all["outcome"].map(OUTCOME_LABELS)),
+                   column_config={"expected": rate, "actual": rate, "gap": signed, "se": pts})
 
 
 def render_methods():
-    latest = max(int(y) for f in meta["gr_files"] for y in re.findall(r"gr(20\d\d)", f))
+    years = [int(y) for f in meta["gr_files"] for y in re.findall(r"gr(20\d\d)", f, re.I)]
+    latest = max(years) if years else None
     sat_h, sat_all = sat_shares(inst)
     section("Where the data comes from")
     st.markdown(
-        f"Graduation rates come from IPEDS Graduation Rates survey files ({', '.join(meta['gr_files'])}) "
-        f"for cohorts {GRAD_YEARS}, with Pell-recipient rates from the matching Pell files. Each rate is "
-        f"completers divided by cohort, summed over the three most recent years. Student and school "
+        f"Graduation rates come from the {COHORTS}: files {', '.join(meta['gr_files'])}. Pell-recipient "
+        f"rates come from the matching Pell files. Each rate is "
+        f"completers divided by cohort, summed over the three most recent survey years. Student and school "
         f"characteristics, earnings, debt and repayment come from the College Scorecard file "
-        f"`{meta['scorecard_file']}`. Data were built on {meta['built_at']}.")
+        f"`{meta['scorecard_file']}`. Data were built on {meta['built_at']}.\n\n"
+        f"The timing differs: the predictors describe each school's recent students (the latest Scorecard "
+        f"release), while the outcomes follow students who entered in fall {entry_years(GRAD_YEARS)}. The "
+        f"design uses the latest available data for both; a school whose student mix changed a lot since "
+        f"then is compared on its current mix.")
     section("Which schools are included")
     st.markdown("Public and private nonprofit schools that mainly award bachelor's degrees, are currently "
                 "operating, and have a six-year bachelor's cohort of at least 30 students. Two-year HBCUs "
                 "and for-profit schools are out of scope, because their students, missions and graduation "
                 "measures differ too much to compare fairly with four-year schools.")
-    section("Three model versions", "Each predicts a school's graduation rate from its students. None uses "
-            "an HBCU indicator, so the model never sees which schools are HBCUs.")
+    section("Three model versions", "Each predicts a school's graduation rate from its students. HBCU status "
+            "is never a predictor in the graduation model; it enters only through the SAT fill-in (see "
+            "Missing SAT scores below).")
     st.markdown(
-        "- **Students:** Pell share, part-time share, share aged 25 and over, SAT average, admission rate, "
-        "enrollment size and public or private control.\n"
+        "- **Students:** Pell share, part-time share, share aged 25 and over, SAT average, a SAT-estimated "
+        "flag, admission rate, enrollment size and public or private control.\n"
         "- **Students + resources:** adds instructional spending per student and endowment per student. "
         "Schools missing finance data drop out of this version.\n"
         "- **Students + race:** adds the share of students of each race and ethnicity. White share is the "
@@ -338,11 +363,11 @@ def render_methods():
     st.markdown(
         "Where a school reports no SAT score, it is filled in from the school's other student predictors "
         "plus HBCU status, and flagged as estimated. HBCU status is used only in this fill-in step, never in "
-        "the graduation model, because HBCUs that report SAT scores average about "
-        f"{abs(meta['sat_hbcu_residual']):.0f} points below what the other inputs predict. SAT scores are estimated for {sat_h:.0%} of HBCUs and {sat_all:.0%} of all schools in the "
-        "model.")
+        f"the graduation model{sat_shortfall_clause(meta.get('sat_hbcu_residual'))}. SAT scores are "
+        f"estimated for {sat_h:.0%} of HBCUs and {sat_all:.0%} of all schools in the model.")
     cur = fair[(fair["basis"] == "students")].set_index(["outcome", "weighting"])["gap"]
-    old = pd.DataFrame(meta["sensitivity"]["sat_impute_without_hbcu"]).set_index(["outcome", "weighting"])["gap"]
+    old = pd.DataFrame(meta["sensitivity"]["sat_impute_without_hbcu"],
+                       columns=["outcome", "weighting", "gap"]).set_index(["outcome", "weighting"])["gap"]
     sens = pd.DataFrame([{"Group": OUTCOME_LABELS[o], "Weighting": "By students" if w == "students" else "By schools",
                           "Current fill-in": fmt_gap(cur.get((o, w))),
                           "Older fill-in (no HBCU status)": fmt_gap(old.get((o, w)))}
@@ -357,21 +382,19 @@ def render_methods():
     uw["Gap"] = uw["gap"].map(fmt_gap)
     _plain(uw[["Basis", "Group", "Gap", "n_hbcu", "n_other"]].rename(columns={"n_hbcu": "HBCUs", "n_other": "Other schools"}))
     section("Checking our rates")
-    vs = validation_summary(pd.read_csv(DATA / "validation.csv"),
-                            ["Howard University", "Morehouse College", "North Carolina A & T State University"])
-    st.markdown(
-        f"We compared our pooled rate with the six-year rate IPEDS reports itself (DRVGR, GBA6RTT, {latest}) "
-        f"for {vs['n']:,} schools that have an IPEDS rate ({vs['no_rate']:,} schools have none). The largest "
-        f"difference is {vs['max_abs']:.1f} points, and {vs['within_1']:,} are within 1 point. Small "
-        "differences are expected because we pool three cohorts.")
-    r = vs["rows"]
-    _plain(pd.DataFrame({"School": r["name"].values, "Our rate": r["our_rate"].values,
-                         "IPEDS rate": r["ipeds_gba6rtt"].values, "Difference": r["diff"].values}),
-           column_config={c: st.column_config.NumberColumn(format="%.1f") for c in ["Our rate", "IPEDS rate", "Difference"]})
+    vpath = DATA / "validation.csv"
+    text, r = validation_text(pd.read_csv(vpath) if vpath.exists() else None, latest,
+                              ["Howard University", "Morehouse College", "North Carolina A & T State University"])
+    st.markdown(text)
+    if r is not None:
+        _plain(pd.DataFrame({"School": r["name"].values, "Our rate": r["our_rate"].values,
+                             "IPEDS rate": r["ipeds_gba6rtt"].values, "Difference": r["diff"].values}),
+               column_config={c: st.column_config.NumberColumn(format="%.1f")
+                              for c in ["Our rate", "IPEDS rate", "Difference"]})
     section("After-college measures")
-    st.markdown(f"Repayment: {meta['repayment_note']} Coverage: {meta['repayment_coverage']:.0%} of schools in "
-                "the model report it. Earnings and debt come from the Scorecard.")
-    ex, miss = hbcu_gaps_listing(inst, pred, version)
+    st.markdown(repayment_sentence(meta.get("repayment_note"), meta.get("repayment_coverage") or 0)
+                + "Earnings and debt come from the Scorecard.")
+    ex, miss = hbcu_gaps_listing(inst.assign(name=inst["display"]), pred, version)
     section("HBCUs without an expected rate")
     st.markdown(f"HBCUs outside the model, and those in the model but missing data for the "
                 f"{VERSION_LABELS[version]} version, can still be opened on the Scorecard tab.")

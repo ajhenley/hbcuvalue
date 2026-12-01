@@ -1,5 +1,6 @@
 """Pure helpers for app.py. No streamlit, no statsmodels."""
 import math
+import re
 
 import pandas as pd
 
@@ -48,18 +49,89 @@ def _pts(x):
 
 
 def fair_sentence(raw_gap, adj_gap, outcome, version="students"):
-    who = "Pell students" if outcome == "pell" else "students"
+    rate = "Pell graduation rate" if outcome == "pell" else "graduation rate"
     enrolls = _ENROLLS.get(version, _ENROLLS["students"])
-    more_fewer = "more" if raw_gap > 0 else "fewer"
-    first = f"Before adjustment, HBCUs graduate {_pts(raw_gap)} {more_fewer} {who} than other schools."
+    higher_lower = "higher" if raw_gap > 0 else "lower"
+    first = f"Before adjustment, HBCUs' {rate} is {_pts(raw_gap)} {higher_lower} than other schools'."
     if round(adj_gap, 1) > 0:
-        pell = " Pell students" if outcome == "pell" else ""
-        second = (f"After accounting for {enrolls}, HBCUs graduate {_pts(adj_gap)} more{pell} "
-                  "than expected relative to other schools.")
+        above = f"{_pts(adj_gap)} above expected relative to other schools."
+        second = (f"After accounting for {enrolls}, "
+                  + (f"HBCUs' Pell graduation rate is {above}" if outcome == "pell"
+                     else f"HBCUs graduate at a rate {above}"))
     else:
         verb = "widens" if abs(adj_gap) > abs(raw_gap) else "narrows"
         second = f"After accounting for {enrolls}, the gap {verb} to {_pts(adj_gap)}."
     return f"{first} {second}"
+
+
+def _signed(x):
+    return f"{'+' if x >= 0 else '−'}{abs(x):.1f}"
+
+
+def sign_disagreement(fair, basis, outcome):
+    """Caption when the students-weighted and school-weighted gaps for this basis/outcome have
+    opposite signs; None otherwise."""
+    g = fair[(fair["basis"] == basis) & (fair["outcome"] == outcome)].set_index("weighting")["gap"]
+    if not {"students", "schools"} <= set(g.index):
+        return None
+    w, u = float(g["students"]), float(g["schools"])
+    if w * u >= 0:
+        return None
+    return (f"The direction depends on weighting: weighting schools by cohort size gives {_signed(w)} points, "
+            f"but counting every school equally gives {_signed(u)} points.")
+
+
+def sat_sensitivity_sentence(sens_rows, fair, outcome):
+    """One line comparing the Students-version, students-weighted adjusted gap under the older SAT
+    fill-in (meta.json sensitivity) with the current one. None if either value is missing."""
+    old = [r["gap"] for r in sens_rows or [] if r.get("basis") == "students"
+           and r.get("outcome") == outcome and r.get("weighting") == "students"]
+    cur = fair[(fair["basis"] == "students") & (fair["outcome"] == outcome)
+               & (fair["weighting"] == "students")]["gap"]
+    if not old or cur.empty or _isnan(old[0]):
+        return None
+    return (f"Using the older SAT fill-in (without HBCU status), the Students-version adjusted gap is "
+            f"{_signed(old[0])} points, against {_signed(float(cur.iloc[0]))} with the current fill-in.")
+
+
+def display_names(inst):
+    """School names made unique for display: a duplicated name gets its state, "Lincoln University (PA)",
+    and its city too if the name repeats within a state. Same index as `inst`."""
+    name = inst["name"].astype(str)
+    out = name.where(~name.duplicated(keep=False), name + " (" + inst["state"].astype(str) + ")")
+    still = out.duplicated(keep=False)
+    return out.where(~still, name + " (" + inst["city"].astype(str) + ", " + inst["state"].astype(str) + ")")
+
+
+GR_LAG = 6  # IPEDS GR survey year N reports the bachelor's cohort that entered in fall N - 6
+
+
+def _span(years):
+    return "" if not years else str(years[0]) if len(years) == 1 else f"{years[0]}–{years[-1]}"
+
+
+def _survey_years(grad_years):
+    return [int(y) for y in re.findall(r"\d{4}", str(grad_years))]
+
+
+def entry_years(grad_years):
+    """'2021–2023' (GR survey years) -> '2015–2017' (fall entering years)."""
+    return _span([y - GR_LAG for y in _survey_years(grad_years)])
+
+
+def cohort_text(grad_years):
+    return (f"IPEDS graduation-rate surveys {_span(_survey_years(grad_years))} "
+            f"(students who entered in fall {entry_years(grad_years)})")
+
+
+def meter_ratio(actual, expected):
+    """actual / expected for the scorecard meter. A zero expected rate (a capped prediction) shows a
+    full bar when the school graduated anyone, and 'as expected' when it graduated no one."""
+    if _isnan(actual) or _isnan(expected):
+        return None
+    if expected <= 0:
+        return 2.0 if actual > 0 else 1.0
+    return actual / expected
 
 
 CLIP_NOTE = "capped at 0–100"
@@ -78,8 +150,9 @@ def hover_html(df):
 
 
 def table_frame(sel):
-    """Display table of HBCUs, already sorted by gap and numeric so columns sort properly (NaN shows blank)."""
-    t = sel[sel["hbcu"]].sort_values("gap", ascending=False)
+    """Display table of HBCUs, sorted by gap (capped rows last) and numeric so columns sort properly (NaN shows blank)."""
+    t = sel[sel["hbcu"]].assign(_clip=lambda d: d["expected_clipped"].astype(bool))
+    t = t.sort_values(["_clip", "gap"], ascending=[True, False])  # capped rows are never firm: last
     return pd.DataFrame({
         "School": t["name"].values,
         "Expected": t["expected"].astype(float).values,
@@ -145,3 +218,60 @@ def enrolls_rows(me, universe):
         text = "—" if _isnan(v) else (f"{v * 100:.0f}%" if kind == "pct" else f"{v:,.0f}")
         rows.append({"label": label, "value": text, "percentile": percentile(universe[col], v)})
     return rows
+
+
+def validation_text(val, year, names):
+    """(paragraph, rows for the named schools) for the methods tab; a note and None if no file."""
+    if val is None:
+        return ("The check against IPEDS's own rate is not available in this build (the IPEDS derived "
+                "rate file was not downloaded).", None)
+    vs = validation_summary(val, names)
+    yr = f", {year}" if year else ""
+    return (f"For the single latest survey year{yr}, we compared our six-year rate with the rate IPEDS "
+            f"reports itself (DRVGR, GBA6RTT) for {vs['n']:,} schools that have an IPEDS rate "
+            f"({vs['no_rate']:,} schools have none). The largest difference is {vs['max_abs']:.1f} points, "
+            f"and {vs['within_1']:,} are within 1 point. Differences of up to 0.5 points are expected because "
+            "IPEDS rounds GBA6RTT to whole numbers.", vs["rows"])
+
+
+def sat_shortfall_clause(resid):
+    """Sentence tail on the HBCU SAT shortfall, or '' when meta has none."""
+    if _isnan(resid):
+        return ""
+    return (f", because HBCUs that report SAT scores average about {abs(resid):.0f} points "
+            f"{'below' if resid < 0 else 'above'} what the other inputs predict")
+
+
+def repayment_sentence(note, coverage):
+    if not isinstance(note, str) or not note:
+        return ""
+    return f"Repayment: {note} Coverage: {coverage:.0%} of schools in the model report it. "
+
+
+_MONEY = {"instr_per_fte", "endow_per_fte", "earnings_10yr", "median_debt"}
+_RATES = {"grad_rate", "pell_rate", "repayment_rate"}   # already 0-100
+_COUNTS = {"sat", "ugds", "grad_n", "pell_n"}
+
+
+def _fmt_field(col, v):
+    if isinstance(v, (bool,)) or (hasattr(v, "dtype") and v.dtype == bool):
+        return "Yes" if v else "No"
+    if _isnan(v) or v == "":
+        return "—"
+    if col in _MONEY:
+        return fmt_money(v)
+    if col in _RATES:
+        return f"{v:.1f}%"
+    if col.endswith("_share") or col.startswith("race_") or col == "adm_rate":
+        return f"{v * 100:.1f}%"
+    if col in _COUNTS:
+        return f"{v:,.0f}"
+    if isinstance(v, float):
+        return f"{v:.2f}"
+    return str(v)
+
+
+def numbers_frame(me):
+    """Every institution field for the 'See the numbers' expander, formatted for reading."""
+    vals = me.drop(labels=["hbcu", "in_universe"], errors="ignore")
+    return pd.DataFrame({"Field": vals.index, "Value": [_fmt_field(c, v) for c, v in vals.items()]})

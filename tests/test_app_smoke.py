@@ -88,3 +88,34 @@ def test_methods_tab_content():
     text = _tab_text(at, 3)
     assert "plus HBCU status" in text and "GBA6RTT" in text and "never given a firm label" in text
     assert "causes an outcome" in text
+
+
+def test_duplicate_name_hbcu_reachable_by_display_name():
+    at = run("Lincoln University (PA)")
+    assert at.selectbox[0].value == "Lincoln University (PA)"
+    assert "Lincoln University (MO)" in at.selectbox[0].options
+    text = _tab_text(at, 2)
+    assert "<h1>Lincoln University (PA)</h1>" in text and ", PA." in text
+    names = list(at.tabs[0].dataframe[0].value["School"])
+    assert "Lincoln University (PA)" in names and "Lincoln University" not in names
+
+
+def test_unknown_school_falls_back_with_note():
+    at = run("No Such College")
+    assert at.selectbox[0].value == "Howard University"
+    assert any("School not found; showing Howard University" in i.value for i in at.sidebar.info)
+
+
+def test_methods_copy_is_accurate():
+    at = run()
+    text = _tab_text(at, 3)
+    assert "never sees which schools" not in text and "HBCU status is never a predictor" in text
+    assert "fall 2015–2017" in text and "surveys 2021–2023" in text
+    assert "SAT-estimated flag" in text and "pooled rate" not in text and "whole numbers" in text
+    assert "None" not in text.split()
+
+
+def test_fair_tab_shows_sat_sensitivity():
+    at = run()
+    caps = " ".join(c.value for c in at.tabs[1].caption)
+    assert "older SAT fill-in (without HBCU status)" in caps and "−5.5" in caps

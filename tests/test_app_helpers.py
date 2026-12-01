@@ -5,10 +5,11 @@ import numpy as np
 
 def test_fair_sentence_reads_naturally():
     assert fair_sentence(-18.0, -2.0, "overall") == (
-        "Before adjustment, HBCUs graduate 18 points fewer students than other schools. "
+        "Before adjustment, HBCUs' graduation rate is 18 points lower than other schools'. "
         "After accounting for who enrolls, the gap narrows to 2 points.")
     assert fair_sentence(-18.0, 1.5, "overall").endswith(
-        "HBCUs graduate 1.5 points more than expected relative to other schools.")
+        "HBCUs graduate at a rate 1.5 points above expected relative to other schools.")
+    assert "higher than other schools'" in fair_sentence(4.0, -1.0, "overall")
 
 
 def test_fair_sentence_other_version():
@@ -20,8 +21,10 @@ def test_fair_sentence_other_version():
 
 def test_fair_sentence_pell():
     s = fair_sentence(-19.5, -2.3, "pell")
-    assert "graduate 19.5 points fewer Pell students than other schools" in s
-    assert "causes" not in s
+    assert s.startswith("Before adjustment, HBCUs' Pell graduation rate is 19.5 points lower than other schools'.")
+    assert "causes" not in s and "fewer" not in s
+    assert fair_sentence(-19.5, 1.7, "pell").endswith(
+        "HBCUs' Pell graduation rate is 1.7 points above expected relative to other schools.")
 
 
 def test_formatters_handle_nan():
@@ -65,6 +68,14 @@ def test_clipped_rows_are_marked():
     assert t.loc["A", "Note"] == "capped at 0–100" and t.loc["B", "Note"] == ""
     t = table_frame(df)
     assert list(t["Gap"]) == [0.0, -10.0]  # sorted by gap, numeric
+
+
+def test_table_sorts_clipped_rows_last():
+    df = pd.DataFrame({"name": ["Clip", "Low", "High"], "expected": [0.0, 50.0, 40.0],
+                       "actual": [30.0, 40.0, 50.0], "gap": [30.0, -10.0, 10.0],
+                       "label": ["about as expected", "clearly below", "clearly above"],
+                       "expected_clipped": [True, False, False], "n": [50, 200, 300], "hbcu": True})
+    assert list(table_frame(df)["School"]) == ["High", "Low", "Clip"]
 
 
 # ---- Task 7 helpers
@@ -137,3 +148,105 @@ def test_enrolls_rows_marks_estimated_sat_and_nan():
     assert rows["SAT average (estimated)"]["value"] == "1,000"
     me2 = me.copy(); me2["pell_share"] = float("nan")
     assert {r["label"]: r for r in enrolls_rows(me2, universe)}["Share receiving Pell grants"]["value"] == "—"
+
+
+# ---- final-review helpers
+from app_helpers import (display_names, entry_years, cohort_text, sign_disagreement, meter_ratio,
+                         sat_sensitivity_sentence, numbers_frame, validation_text, sat_shortfall_clause,
+                         repayment_sentence)  # noqa: E402
+
+
+def test_display_names_suffix_state_only_for_duplicates():
+    inst = pd.DataFrame({"unitid": [1, 2, 3, 4, 5], "name": ["Lincoln University", "Lincoln University",
+                         "Howard University", "Bethel", "Bethel"],
+                         "city": ["Jefferson City", "Lincoln University", "Washington", "A", "B"],
+                         "state": ["MO", "PA", "DC", "TN", "TN"]}, index=[10, 11, 12, 13, 14])
+    d = display_names(inst)
+    assert list(d.index) == [10, 11, 12, 13, 14]
+    assert list(d) == ["Lincoln University (MO)", "Lincoln University (PA)", "Howard University",
+                       "Bethel (A, TN)", "Bethel (B, TN)"]
+    assert d.is_unique
+
+
+def test_display_names_on_real_data_are_unique():
+    from pathlib import Path
+    inst = pd.read_csv(Path(__file__).resolve().parents[1] / "data" / "processed" / "institutions.csv")
+    d = display_names(inst)
+    assert d.is_unique
+    assert d[inst.unitid == 213598].item() == "Lincoln University (PA)"
+    assert d[inst.unitid == 131520].item() == "Howard University"
+
+
+def test_entry_years_and_cohort_text():
+    assert entry_years("2021–2023") == "2015–2017"
+    assert entry_years("2023") == "2017"
+    assert cohort_text("2021–2023") == (
+        "IPEDS graduation-rate surveys 2021–2023 (students who entered in fall 2015–2017)")
+    assert entry_years("2022-2024") == "2016–2018"
+
+
+def _fair(students, schools, basis="race", outcome="overall"):
+    return pd.DataFrame([dict(basis=basis, outcome=outcome, weighting="students", gap=students),
+                         dict(basis=basis, outcome=outcome, weighting="schools", gap=schools),
+                         dict(basis="raw", outcome=outcome, weighting="students", gap=-20.0),
+                         dict(basis="raw", outcome=outcome, weighting="schools", gap=-25.0)])
+
+
+def test_sign_disagreement():
+    msg = sign_disagreement(_fair(2.0, -0.6), "race", "overall")
+    assert msg and "−0.6" in msg and "+2.0" in msg
+    assert sign_disagreement(_fair(2.0, 0.9), "race", "overall") is None
+    assert sign_disagreement(_fair(-2.0, -0.9), "race", "overall") is None
+    assert sign_disagreement(_fair(2.0, 0.0), "race", "overall") is None
+    assert sign_disagreement(_fair(2.0, -0.6), "race", "pell") is None  # no rows -> nothing
+
+
+def test_meter_ratio_handles_zero_expected():
+    assert meter_ratio(60.0, 50.0) == 1.2
+    assert meter_ratio(30.0, 0.0) == 2.0       # above a zero expected: full bar
+    assert meter_ratio(0.0, 0.0) == 1.0
+    assert meter_ratio(float("nan"), 50.0) is None
+
+
+def test_sat_sensitivity_sentence_reads_meta():
+    sens = [dict(basis="students", outcome="overall", weighting="students", gap=-5.54, n_hbcu=78, n_other=1411),
+            dict(basis="students", outcome="overall", weighting="schools", gap=-7.03, n_hbcu=78, n_other=1411),
+            dict(basis="students", outcome="pell", weighting="students", gap=-4.33, n_hbcu=77, n_other=1370)]
+    fair = pd.DataFrame([dict(basis="students", outcome="overall", weighting="students", gap=-3.92),
+                         dict(basis="students", outcome="pell", weighting="students", gap=-2.33)])
+    s = sat_sensitivity_sentence(sens, fair, "overall")
+    assert "older SAT fill-in (without HBCU status)" in s and "−5.5" in s and "−3.9" in s
+    assert "−4.3" in sat_sensitivity_sentence(sens, fair, "pell")
+    assert sat_sensitivity_sentence([], fair, "overall") is None
+
+
+def test_numbers_frame_formats_values():
+    me = pd.Series({"unitid": 1, "name": "A", "hbcu": True, "in_universe": True, "pell_share": 0.6419,
+                    "adm_rate": 0.5, "race_black": 0.9, "sat": 938.0, "sat_imputed": False, "ugds": 6124.0,
+                    "log_ugds": 8.72, "instr_per_fte": 7254.0, "earnings_10yr": 41266.0,
+                    "median_debt": float("nan"), "repayment_rate": 3.89, "grad_rate": 27.83, "grad_n": 3910.0,
+                    "excluded_reason": float("nan")})
+    f = numbers_frame(me).set_index("Field")["Value"]
+    assert "hbcu" not in f.index and "in_universe" not in f.index
+    assert f["pell_share"] == "64.2%" and f["adm_rate"] == "50.0%" and f["race_black"] == "90.0%"
+    assert f["instr_per_fte"] == "$7,254" and f["earnings_10yr"] == "$41,266" and f["median_debt"] == "—"
+    assert f["repayment_rate"] == "3.9%" and f["grad_rate"] == "27.8%"
+    assert f["sat"] == "938" and f["ugds"] == "6,124" and f["grad_n"] == "3,910"
+    assert f["excluded_reason"] == "—" and f["sat_imputed"] == "No"
+
+
+def test_validation_text_and_missing_file():
+    v = pd.DataFrame({"name": ["A", "B"], "our_rate": [60.0, 50.0], "ipeds_gba6rtt": [60.0, 50.0],
+                      "diff": [0.4, -0.2]})
+    t, rows = validation_text(v, 2023, ["A"])
+    assert "single latest" in t and "2023" in t and "whole numbers" in t and "pool" not in t
+    assert list(rows["name"]) == ["A"]
+    t, rows = validation_text(None, 2023, ["A"])
+    assert "not available" in t and rows is None
+
+
+def test_meta_none_guards():
+    assert sat_shortfall_clause(None) == ""
+    assert "79 points below" in sat_shortfall_clause(-78.8)
+    assert repayment_sentence(None, 0.0) == ""
+    assert "Coverage: 93%" in repayment_sentence("Share repaying.", 0.928)
