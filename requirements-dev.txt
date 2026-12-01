@@ -1,0 +1,3 @@
+-r requirements.txt
+pytest
+statsmodels>=0.14

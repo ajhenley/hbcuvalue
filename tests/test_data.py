@@ -1,0 +1,64 @@
+import numpy as np
+import pytest
+
+from conftest import (CLOSED_ID, FORPROFIT_ID, HBCU_ID, NOENDOW_ID, OPEN_ID, PRIVATE_ID,
+                      SUPPRESSED_ID, TWOYEAR_ID, with_grad)
+from pipeline.data import apply_universe, scorecard_features
+
+
+def test_features_parse_suppressed_as_nan(scorecard_raw):
+    f = scorecard_features(scorecard_raw)
+    assert f.loc[f.unitid == SUPPRESSED_ID, "earnings_10yr"].isna().all()
+    assert f.loc[f.unitid == SUPPRESSED_ID, "median_debt"].isna().all()
+
+
+def test_open_admission_counts_as_one(scorecard_raw):
+    f = scorecard_features(scorecard_raw)
+    assert f.loc[f.unitid == OPEN_ID, "adm_rate"].item() == 1.0
+    assert f.loc[f.unitid == HBCU_ID, "adm_rate"].item() == pytest.approx(0.6)
+
+
+def test_per_fte_and_log_size(scorecard_raw):
+    f = scorecard_features(scorecard_raw).set_index("unitid")
+    r = scorecard_raw.set_index("UNITID").loc[HBCU_ID]
+    assert f.loc[HBCU_ID, "endow_per_fte"] == pytest.approx(r.ENDOWBEGIN / (r.UGDS + r.GRADS))
+    assert f.loc[HBCU_ID, "log_ugds"] == pytest.approx(np.log(r.UGDS))
+    assert np.isnan(f.loc[NOENDOW_ID, "endow_per_fte"])
+
+
+def test_private_flag_control_label_and_raw_sat(scorecard_raw):
+    f = scorecard_features(scorecard_raw).set_index("unitid")
+    assert f.loc[PRIVATE_ID, "private"] == 1 and f.loc[HBCU_ID, "private"] == 0
+    assert f.loc[PRIVATE_ID, "control"] == "Private nonprofit"
+    assert f.loc[HBCU_ID, "hbcu"] and not f.loc[PRIVATE_ID, "hbcu"]
+    assert f.loc[HBCU_ID, "sat"] == 1000 and np.isnan(f.loc[OPEN_ID, "sat"])
+    assert "sat_imputed" not in f.columns
+
+
+def test_universe_excludes_forprofit_2yr_closed(scorecard_raw):
+    u = apply_universe(with_grad(scorecard_features(scorecard_raw), n=100))
+    assert set(u.loc[u.in_universe, "unitid"]).isdisjoint({FORPROFIT_ID, TWOYEAR_ID, CLOSED_ID})
+    assert set(u.unitid).isdisjoint({FORPROFIT_ID, TWOYEAR_ID, CLOSED_ID})  # none are HBCUs: dropped
+    assert {HBCU_ID, PRIVATE_ID} <= set(u.loc[u.in_universe, "unitid"])
+
+
+def test_excluded_reasons(scorecard_raw):
+    f = with_grad(scorecard_features(scorecard_raw), n=100)
+    f.loc[f.unitid.isin([FORPROFIT_ID, TWOYEAR_ID, CLOSED_ID, OPEN_ID]), "hbcu"] = True
+    f.loc[f.unitid == OPEN_ID, "grad_n"] = np.nan
+    u = apply_universe(f).set_index("unitid")
+    assert u.loc[FORPROFIT_ID, "excluded_reason"] == "for-profit"
+    assert u.loc[TWOYEAR_ID, "excluded_reason"] == "not a 4-year bachelor's institution"
+    assert u.loc[CLOSED_ID, "excluded_reason"] == "not currently operating"
+    assert u.loc[HBCU_ID, "excluded_reason"] == ""
+    assert u.loc[OPEN_ID, "excluded_reason"] == "no graduation-rate data"
+    assert not u.loc[OPEN_ID, "in_universe"]
+
+
+def test_small_cohort_hbcu_kept_with_reason(scorecard_raw):
+    df = with_grad(scorecard_features(scorecard_raw), n=100)
+    df.loc[df.unitid == HBCU_ID, "grad_n"] = 12
+    u = apply_universe(df).set_index("unitid")
+    assert not u.loc[HBCU_ID, "in_universe"]
+    assert "cohort" in u.loc[HBCU_ID, "excluded_reason"]
+    assert u.loc[HBCU_ID, "excluded_reason"] == "6-year cohort under 30"
