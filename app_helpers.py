@@ -57,5 +57,34 @@ def fair_sentence(raw_gap, adj_gap, outcome, version="students"):
         second = (f"After accounting for {enrolls}, HBCUs graduate {_pts(adj_gap)} more{pell} "
                   "than expected relative to other schools.")
     else:
-        second = f"After accounting for {enrolls}, the gap is {_pts(adj_gap)}."
+        verb = "widens" if abs(adj_gap) > abs(raw_gap) else "narrows"
+        second = f"After accounting for {enrolls}, the gap {verb} to {_pts(adj_gap)}."
     return f"{first} {second}"
+
+
+CLIP_NOTE = "capped at 0–100"
+
+
+def _pct1(x):
+    return "—" if _isnan(x) else f"{x:.1f}%"
+
+
+def hover_html(df):
+    """Hover text for scatter rows; NaN shows as a dash."""
+    return [f"<b>{r['name']}</b><br>Expected: {_pct1(r['expected'])}<br>Actual: {_pct1(r['actual'])}"
+            f"<br>Gap: {fmt_gap(r['gap'])}<br>{r['label']}"
+            + (f"<br><i>expected rate {CLIP_NOTE}</i>" if r["expected_clipped"] else "")
+            for _, r in df.iterrows()]
+
+
+def table_frame(sel):
+    """Display table of HBCUs, already sorted by gap and pre-formatted so NaN reads as a dash."""
+    t = sel[sel["hbcu"]].sort_values("gap", ascending=False)
+    return pd.DataFrame({
+        "School": t["name"].values,
+        "Expected": [_pct1(x) for x in t["expected"]],
+        "Actual": [_pct1(x) for x in t["actual"]],
+        "Gap": [fmt_gap(x) for x in t["gap"]],
+        "Label": t["label"].values,
+        "Cohort size": ["—" if _isnan(x) else f"{x:,.0f}" for x in t["n"]],
+        "Note": [CLIP_NOTE if c else "" for c in t["expected_clipped"]]})
