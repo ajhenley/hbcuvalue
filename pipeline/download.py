@@ -5,11 +5,11 @@ current year back to five years before) and unzips the CSVs. The College Scoreca
 fetched by hand because its URL changes with each release; instructions are printed at the end.
 """
 import datetime as dt
-import io
 import sys
 import urllib.error
 import urllib.request
 import zipfile
+from io import BytesIO
 from pathlib import Path
 
 RAW = Path(__file__).resolve().parents[1] / "data" / "raw"
@@ -29,10 +29,15 @@ def fetch(url: str) -> bytes | None:
         return None
 
 
-def extract_csvs(blob: bytes, dest: Path) -> list[Path]:
+def extract_csvs(blob: bytes, dest: Path, name: str = "download") -> list[Path]:
     """Write only the .csv members of a zip into `dest` (flat names; nothing is executed)."""
     out = []
-    with zipfile.ZipFile(io.BytesIO(blob)) as z:
+    try:
+        z = zipfile.ZipFile(BytesIO(blob))
+    except zipfile.BadZipFile:
+        raise ValueError(f"{name} is not a valid zip (the server may have returned an error "
+                         "page); delete any partial files and try again") from None
+    with z:
         for member in z.namelist():
             name = Path(member).name
             if not name.lower().endswith(".csv"):
@@ -58,13 +63,24 @@ def download_gr(raw: Path = RAW, this_year: int | None = None) -> list[int]:
         if pell is None:
             print(f"GR{year}: main file found but GR{year}_PELL_SSL missing; skipping year")
             continue
-        for blob in (main, pell):
-            for p in extract_csvs(blob, raw):
+        for fname, blob in ((f"GR{year}.zip", main), (f"GR{year}_PELL_SSL.zip", pell)):
+            for p in extract_csvs(blob, raw, name=fname):
                 print(f"  wrote {p.relative_to(raw.parent.parent)}")
         got.append(year)
     if len(got) < YEARS_WANTED:
         print(f"WARNING: only {len(got)} GR years found: {got}", file=sys.stderr)
     return got
+
+
+def download_drvgr(year: int, raw: Path = RAW) -> bool:
+    """IPEDS derived graduation rates (GBA6RTT) for `year`, used by build_data's validation."""
+    blob = fetch(IPEDS_URL.format(name=f"DRVGR{year}"))
+    if blob is None:
+        print(f"DRVGR{year}: not published; build will skip validation")
+        return False
+    for p in extract_csvs(blob, raw, name=f"DRVGR{year}.zip"):
+        print(f"  wrote {p.relative_to(raw.parent.parent)}")
+    return True
 
 
 def scorecard_instructions(raw: Path = RAW) -> None:
@@ -80,6 +96,8 @@ def scorecard_instructions(raw: Path = RAW) -> None:
 def main() -> None:
     years = download_gr()
     print(f"GR years downloaded: {sorted(years)}")
+    if years:
+        download_drvgr(max(years))
     scorecard_instructions()
 
 

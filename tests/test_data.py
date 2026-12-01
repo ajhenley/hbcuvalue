@@ -168,3 +168,12 @@ def test_four_year_not_mainly_bachelors_reasons(scorecard_raw):
     assert u.loc[NOENDOW_ID, "excluded_reason"] == "mainly awards graduate degrees (IPEDS)"
     assert u.loc[TWOYEAR_ID, "excluded_reason"] == "not a 4-year bachelor's institution"
     assert u.loc[SUPPRESSED_ID, "excluded_reason"] == "mainly awards certificates (IPEDS)"
+
+
+def test_unclassified_or_missing_preddeg_gets_neutral_reason(scorecard_raw):
+    f = with_grad(scorecard_features(scorecard_raw), n=100)
+    f.loc[f.unitid == PRIVATE_ID, ["preddeg", "hbcu"]] = [0, True]
+    f.loc[f.unitid == NOENDOW_ID, ["preddeg", "hbcu"]] = [np.nan, True]
+    u = apply_universe(f).set_index("unitid")
+    for uid in (PRIVATE_ID, NOENDOW_ID):
+        assert u.loc[uid, "excluded_reason"] == "not mainly a bachelor's-granting institution (IPEDS)"

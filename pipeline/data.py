@@ -81,7 +81,8 @@ def apply_universe(df: pd.DataFrame) -> pd.DataFrame:
         ("not a 4-year bachelor's institution", df["iclevel"] != 1),
         ("mainly awards graduate degrees (IPEDS)", df["preddeg"] == 4),
         ("mainly awards certificates (IPEDS)", df["preddeg"] == 1),
-        ("mainly awards associate's degrees (IPEDS)", df["preddeg"] != 3),
+        ("mainly awards associate's degrees (IPEDS)", df["preddeg"] == 2),
+        ("not mainly a bachelor's-granting institution (IPEDS)", df["preddeg"] != 3),  # 0 / missing
         ("not currently operating", df["curroper"] != 1),
         ("no graduation-rate data", df["grad_n"].isna()),
         (f"6-year cohort under {MIN_COHORT}", df["grad_n"] < MIN_COHORT),

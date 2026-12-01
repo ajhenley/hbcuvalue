@@ -12,7 +12,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pipeline.data import apply_universe, pool_grad, scorecard_features  # noqa: E402
-from pipeline.io import files, read_csv  # noqa: E402
+from pipeline.io import files, num, read_csv  # noqa: E402
 from pipeline.model import fair_gap, impute_sat, predict_all  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,6 +45,8 @@ GR_YEARS = 3
 SCORECARD_GLOB = "Most-Recent-Cohorts-Institution*.csv"
 GR_PATTERN = r"GR(\d{4})(_RV)?\.csv"
 GR_PELL_PATTERN = r"GR(\d{4})_PELL_SSL(_RV)?\.csv"
+DRVGR_PATTERN = r"DRVGR(\d{4})(_RV)?\.csv"
+VALIDATION_IDS = {131520: "Howard", 140553: "Morehouse", 199102: "NC A&T"}
 
 INSTITUTION_COLS = [
     "unitid", "name", "city", "state", "hbcu", "control", "in_universe", "excluded_reason",
@@ -60,7 +62,11 @@ def scorecard_path(raw: Path) -> Path:
     found = sorted(Path(raw).glob(SCORECARD_GLOB))
     if not found:
         raise FileNotFoundError(f"No {SCORECARD_GLOB} in {raw}; see pipeline/download.py")
-    return found[-1]
+    if len(found) > 1:
+        raise ValueError(f"{len(found)} Scorecard files match {SCORECARD_GLOB} in {raw}: "
+                         f"{', '.join(p.name for p in found)}. Release suffixes don't sort by "
+                         "date, so keep only one (the newest) and remove the others.")
+    return found[0]
 
 
 def choose_repayment(sc: pd.DataFrame, universe_ids) -> tuple[str | None, float]:
@@ -132,6 +138,39 @@ def _build(raw: Path) -> tuple[dict[str, pd.DataFrame], dict]:
     return frames, meta
 
 
+def validation_table(raw: Path, institutions: pd.DataFrame, grad_years: str) -> pd.DataFrame | None:
+    """Single-year grad_rate for the latest GR year vs IPEDS's own derived rate (DRVGR GBA6RTT),
+    for every universe school. None when that year's DRVGR file is absent."""
+    raw = Path(raw)
+    year = int(grad_years[-4:])
+    drv_path = files(DRVGR_PATTERN, raw).get(year)
+    if drv_path is None:
+        return None
+    gr = {year: read_csv(files(GR_PATTERN, raw)[year])}
+    pell = files(GR_PELL_PATTERN, raw)
+    one, _ = pool_grad(gr, {year: read_csv(pell[year])} if year in pell else {}, years=1)
+    drv = read_csv(drv_path)
+    drv = pd.DataFrame({"unitid": num(drv["UNITID"]), "ipeds_gba6rtt": num(drv["GBA6RTT"])})
+    uni = institutions.loc[institutions["in_universe"], ["unitid", "name"]]
+    v = (uni.merge(one[["unitid", "grad_rate"]].rename(columns={"grad_rate": "our_rate"}),
+                   on="unitid", how="left")
+            .merge(drv.dropna(subset=["unitid"]).astype({"unitid": int}), on="unitid", how="left"))
+    v["diff"] = v["our_rate"] - v["ipeds_gba6rtt"]
+    return v[["unitid", "name", "our_rate", "ipeds_gba6rtt", "diff"]]
+
+
+def validation_summary(v: pd.DataFrame, year: str) -> str:
+    both = v.dropna(subset=["diff"])
+    lines = [f"Validation vs IPEDS DRVGR{year} GBA6RTT (single year {year}): "
+             f"{len(both)} of {len(v)} universe schools compared; "
+             f"max |diff| {both['diff'].abs().max():.2f}; "
+             f"within 1 pt {(both['diff'].abs() <= 1).mean():.1%}"]
+    sel = v[v["unitid"].isin(list(VALIDATION_IDS))]
+    if not sel.empty:
+        lines.append(sel.to_string(index=False, float_format=lambda x: f"{x:.2f}"))
+    return "\n".join(lines)
+
+
 def build(raw: Path) -> dict[str, pd.DataFrame]:
     return _build(raw)[0]
 
@@ -161,6 +200,12 @@ def summary(frames: dict[str, pd.DataFrame], meta: dict) -> str:
     lines += [f"  {r.unitid}  {r['name']}" for _, r in no_pred.iterrows()]
     lines.append(f"SAT imputed: HBCUs {uni.loc[uni['hbcu'], 'sat_imputed'].mean():.0%}, "
                  f"all universe schools {uni['sat_imputed'].mean():.0%}")
+    failed = uni[uni["sat"].isna()]
+    lines.append(f"SAT imputation failed (no SAT and a missing imputation input): {len(failed)} "
+                 f"universe schools ({int(failed['hbcu'].sum())} HBCUs)")
+    other_no_pred = uni[~uni["hbcu"] & ~uni["unitid"].isin(base["unitid"])]
+    lines.append(f"Non-HBCU universe schools with no students/overall prediction: "
+                 f"{len(other_no_pred)}")
     clipped = pred[pred["expected_clipped"]]
     clipped_hb = clipped[clipped["unitid"].isin(hb["unitid"])]
     lines.append(f"Clipped predictions (forced 'about as expected'): {len(clipped)} rows, "
@@ -185,6 +230,13 @@ def main(raw: Path = RAW, out: Path = PROCESSED) -> None:
         frames[name].to_csv(out / f"{name}.csv", index=False)
     (out / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n")
     print(summary(frames, meta))
+    year = meta["grad_years"][-4:]
+    v = validation_table(raw, frames["institutions"], meta["grad_years"])
+    if v is None:
+        print(f"Validation skipped: no DRVGR{year}.csv in {raw} (run pipeline/download.py).")
+    else:
+        v.to_csv(out / "validation.csv", index=False)
+        print(validation_summary(v, year))
 
 
 if __name__ == "__main__":

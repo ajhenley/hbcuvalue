@@ -43,7 +43,7 @@ def test_test_optional_school_still_gets_a_row(universe_df):
 def test_missing_imputation_input_stays_nan(universe_df):
     df = universe_df.copy(); df.loc[0, ["sat", "adm_rate"]] = np.nan
     out = impute_sat(df)
-    assert np.isnan(out.loc[0, "sat"]) and out.loc[0, "sat_imputed"]
+    assert np.isnan(out.loc[0, "sat"]) and not out.loc[0, "sat_imputed"]   # nothing was filled in
 
 
 def test_model_frame_shape_and_pell_nan(universe_df):

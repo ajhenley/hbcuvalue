@@ -25,13 +25,15 @@ _SAT_INPUTS = ["pell_share", "parttime_share", "age25_share", "adm_rate", "log_u
 def impute_sat(df: pd.DataFrame, use_hbcu: bool = True) -> pd.DataFrame:
     """Fill missing SAT from an OLS on student-mix inputs; flag filled rows in `sat_imputed`.
 
+    `sat_imputed` is True only where a value was actually filled in; a school missing SAT and an
+    imputation input keeps NaN SAT and `sat_imputed = False`.
+
     When `use_hbcu` and an `hbcu` column is present, HBCU status is an input to this imputation
     only (HBCUs report lower SAT than non-HBCUs with the same student mix; leaving it out would
     overstate their imputed SAT). It is never a predictor in the outcome models.
     """
     out = df.copy()
     missing = out["sat"].isna()
-    out["sat_imputed"] = missing
     inputs = _SAT_INPUTS + (["hbcu"] if use_hbcu and "hbcu" in out.columns else [])
     x = out[inputs].astype(float)
     fit = out["in_universe"].astype(bool) & ~missing & x.notna().all(axis=1)
@@ -42,6 +44,7 @@ def impute_sat(df: pd.DataFrame, use_hbcu: bool = True) -> pd.DataFrame:
     target = missing & x.notna().all(axis=1)
     pred = np.column_stack([np.ones(target.sum()), x[target].to_numpy()]) @ beta
     out.loc[target, "sat"] = np.clip(pred, 400, 1600)
+    out["sat_imputed"] = target
     return out
 
 

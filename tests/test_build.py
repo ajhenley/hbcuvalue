@@ -129,3 +129,44 @@ def test_main_writes_csvs_and_meta(raw, tmp_path_factory, capsys):
     assert all(r["basis"] == "students" and np.isfinite(r["gap"]) for r in sens)
     printed = capsys.readouterr().out
     assert "Universe" in printed and "Tiny HBCU" in printed and "cv_r2" in printed
+
+
+def test_more_than_one_scorecard_file_is_an_error(raw):
+    from pipeline.build_data import build
+    (raw / "Most-Recent-Cohorts-Institution_03152027.csv").write_text("UNITID\n1\n")
+    with pytest.raises(ValueError, match="keep only one"):
+        build(raw)
+
+
+def test_validation_written_when_drvgr_present(raw, tmp_path_factory, capsys):
+    from pipeline.build_data import build, main
+    from pipeline.io import read_csv
+    gr = read_csv(raw / "GR2024.csv")
+    # independent check: build's single-year 2024 rate for school 100, straight from the raw rows
+    rows = gr[gr.UNITID == 100].set_index("GRTYPE")["GRTOTLT"]
+    rate_100 = rows[GR_CODES["gr_done"]] / rows[GR_CODES["gr_cohort"]] * 100
+    inst = build(raw)["institutions"]
+    pd.DataFrame({"UNITID": inst.unitid, "GBA6RTT": 50}).to_csv(raw / "DRVGR2024.csv", index=False)
+    out = tmp_path_factory.mktemp("processed")
+    main(raw=raw, out=out)
+    v = pd.read_csv(out / "validation.csv")
+    assert list(v.columns) == ["unitid", "name", "our_rate", "ipeds_gba6rtt", "diff"]
+    assert set(v.unitid) == set(inst.loc[inst.in_universe, "unitid"])
+    r = v.set_index("unitid").loc[100]
+    assert r.our_rate == pytest.approx(rate_100) and r["diff"] == pytest.approx(rate_100 - 50)
+    assert "max |diff|" in capsys.readouterr().out
+
+
+def test_validation_skipped_without_drvgr(raw, tmp_path_factory, capsys):
+    from pipeline.build_data import main
+    out = tmp_path_factory.mktemp("processed")
+    main(raw=raw, out=out)
+    assert not (out / "validation.csv").exists()
+    assert "validation skipped" in capsys.readouterr().out.lower()
+
+
+def test_summary_counts_failed_imputation_and_missing_predictions(raw, capsys):
+    from pipeline.build_data import main
+    main(raw=raw, out=raw / "out")
+    printed = capsys.readouterr().out
+    assert "SAT imputation failed" in printed and "Non-HBCU universe schools with no" in printed
