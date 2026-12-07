@@ -1,5 +1,7 @@
 # HBCU Value-Added Dashboard
 
+https://hbcuvalue-69ftz8qeorfwwt7k6e48tq.streamlit.app/?school=Howard+University
+
 How do HBCU graduation rates compare with what we would expect given the students each school enrolls?
 
 Raw graduation rates mostly reflect who a school enrolls. This dashboard estimates an expected six-year graduation rate for each school from its student mix, then shows how far the actual rate sits from it. It is built on public federal data (College Scorecard and IPEDS Graduation Rates, pooled over the IPEDS graduation-rate surveys 2021–2023 (students who entered in fall 2015–2017)). The comparison covers 1,604 public and private nonprofit four-year schools, 80 of the 101 HBCUs among them. Gaps are descriptive: they show how a result compares with expectation, not why.
